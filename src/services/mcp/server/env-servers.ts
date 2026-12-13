@@ -4,7 +4,7 @@ import * as path from 'path';
 import { getUserCfgPath } from '../../../storage/runner-paths';
 import { parseDmcrIni } from '../../../panel/main/handlers/dmcr-cfg';
 import { findById, upsert } from '../../../storage/db';
-import { listServers, upsertServer, deleteServer, type McpServerConfig } from './mcp';
+import { BUILTIN_COMMAND, listServers, upsertServer, deleteServer, type McpServerConfig } from './mcp';
 
 /**
  * One database MCP server per DMCR Config environment, made and kept by DMCR: the user enters an
@@ -16,13 +16,18 @@ export const managedId = (env: string) => `dmcr-env-${env}`;
 
 export type DbProgram = { command: string; args: string[]; cwd?: string };
 
-/** The database MCP program: what was saved, else pgsql_mcp from the local venv (python -m app_mcp.server). */
-export function dbProgram(): DbProgram | null {
+const venvDir = () => path.join(os.homedir(), '.dmcr-local', 'mcp-venv');
+const venvPython = () => [path.join(venvDir(), 'Scripts', 'python.exe'), path.join(venvDir(), 'bin', 'python')].find(p => fs.existsSync(p));
+
+/**
+ * The database MCP program: what was saved, else pgsql_mcp in the local venv (python -m app_mcp.server), else the
+ * server built into DMCR, which needs nothing installed. A saved program that is gone from the disk is passed over.
+ */
+export function dbProgram(): DbProgram {
   const saved = findById<DbProgram>('dmcr_settings', 'db_mcp_program');
-  if (saved?.command) return { command: saved.command, args: saved.args ?? [], cwd: saved.cwd || undefined };
-  const venv = path.join(os.homedir(), '.dmcr-local', 'mcp-venv');
-  const py = [path.join(venv, 'Scripts', 'python.exe'), path.join(venv, 'bin', 'python')].find(p => fs.existsSync(p));
-  return py ? { command: py, args: ['-m', 'app_mcp.server'] } : null;
+  if (saved?.command && !(path.isAbsolute(saved.command) && !fs.existsSync(saved.command))) return { command: saved.command, args: saved.args ?? [], cwd: saved.cwd || undefined };
+  const py = venvPython();
+  return py ? { command: py, args: ['-m', 'app_mcp.server'] } : { command: BUILTIN_COMMAND, args: [] };
 }
 
 export function saveDbProgram(p: DbProgram): void {
@@ -74,9 +79,8 @@ export async function syncEnvMcpServers(opts: { restore?: boolean } = {}): Promi
   const envs = cfgEnvConns();
   const servers = listServers();
   for (const s of servers.filter(x => x.managed === MANAGED)) {
-    if (!s.envName || !envs[s.envName] || !prog) { deleteServer(s.id); out.removed.push(s.envName ?? s.id); }
+    if (!s.envName || !envs[s.envName]) { deleteServer(s.id); out.removed.push(s.envName ?? s.id); }
   }
-  if (!prog) return out;
   for (const [name, conn] of Object.entries(envs)) {
     if (skip.has(name)) continue;
     const id = managedId(name);

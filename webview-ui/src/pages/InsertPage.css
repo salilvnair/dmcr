@@ -50,6 +50,9 @@
 select.ins-input { cursor: pointer; }
 
 /* Target row */
+/* Action, like the DDL form's */
+.ins-mode-row { display: flex; gap: 16px; align-items: center; }
+.ins-mode-label { font-size: 11px; font-weight: 600; color: var(--text-secondary, var(--dm-c-64748b)); text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
 .ins-target-row { display: flex; gap: 10px; align-items: center; }
 .ins-target-row .ins-input { flex: 1; }
 

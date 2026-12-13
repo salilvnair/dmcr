@@ -171,6 +171,11 @@ export async function handleFormMessage(ctx: HandlerContext, msg: Message): Prom
       try {
          
         const payload = msg.payload as any;
+        // pasted CREATE FUNCTION / PROCEDURE / VIEW of one that exists is an update: deploy.sql says CREATE OR REPLACE
+        if (form === 'freeform' && payload.sql && !payload.isRepeatable) {
+          const { existingAsReplace } = await import('../../../forms/llm/generation/generator.js');
+          payload.sql = await existingAsReplace(String(payload.sql));
+        }
         let normalized = '';
         if (form === 'ddl') normalized = buildAddColumnsNormalizedRequest(payload);
         else if (form === 'insert') normalized = buildInsertRowsNormalizedRequest(payload);
@@ -210,6 +215,8 @@ export async function handleFormMessage(ctx: HandlerContext, msg: Message): Prom
         const exactRevert = form === 'freeform' && payload.includePrevious && !repeatable
           ? exactRoutineRevert(String(payload.sql ?? ''), String(payload.previousSql ?? '')) ?? undefined : undefined;
         // where Previous version came from: filled by DMCR (repository / live database) or typed by the user
+        const { onlyReplacesObjects } = await import('../../../forms/llm/generation/previous-definition.js');
+        const exactDeploy = form === 'freeform' && onlyReplacesObjects(String(payload.sql ?? '')) ? String(payload.sql).trim().replace(/;?\s*$/, ';') + '\n' : undefined;
         const exactRevertFrom = exactRevert ? (payload.previousSource ? `Previous version, filled from ${payload.previousSource}` : 'Previous version') : undefined;
         const activeCustomKeyF = getActiveCustomProviderKey();
         const activeFamilyF    = getActiveFamily();
@@ -227,11 +234,11 @@ export async function handleFormMessage(ctx: HandlerContext, msg: Message): Prom
           const modelIdF = pCfgF.activeModel ?? '';
           usedModelF = `${pCfgF.name}/${modelIdF || 'default'}`;
           change = await withActivity(postActivity, `${pCfgF.name} · ${modelIdF || 'default'}`,
-            () => generateDmcrChangeWithCustomClient(clientF, modelIdF, normalized, dmcrContext, postChunk, () => {}, { exactRevert, exactRevertFrom }));
+            () => generateDmcrChangeWithCustomClient(clientF, modelIdF, normalized, dmcrContext, postChunk, () => {}, { exactRevert, exactRevertFrom, exactDeploy }));
         } else {
           usedModelF = activeFamilyF || 'copilot';
           change = await withActivity(postActivity, `Copilot · ${activeFamilyF || 'default model'}`,
-            () => generateDmcrChangeWithCopilot(normalized, dmcrContext, cts.token, postChunk, activeFamilyF || undefined, undefined, { exactRevert, exactRevertFrom }));
+            () => generateDmcrChangeWithCopilot(normalized, dmcrContext, cts.token, postChunk, activeFamilyF || undefined, undefined, { exactRevert, exactRevertFrom, exactDeploy }));
         }
 
         if (repeatable && !/^R__/.test(change.changeName)) {
@@ -356,15 +363,45 @@ export async function handleFormMessage(ctx: HandlerContext, msg: Message): Prom
       return true;
     }
 
+    /* ── DDL / DML "update" actions: what there is to change, and the SQL to start from (opens in Freeform) ── */
+    case "listUpdatable": {
+      const { kind } = (msg.payload ?? {}) as { kind: import('../../../services/schema/env-query').UpdateKind };
+      const { generationEnv, generationSchema } = await import('../../../services/schema/env-schema.js');
+      const env = generationEnv();
+      try {
+        const { listUpdatable } = await import('../../../services/schema/env-query.js');
+        webview.postMessage({ type: 'updatable', payload: { kind, env, items: await listUpdatable(env, generationSchema() || 'public', kind) } });
+      } catch (e) { webview.postMessage({ type: 'updatable', payload: { kind, env, items: [], error: e instanceof Error ? e.message : String(e) } }); }
+      return true;
+    }
+
+    case "openUpdatable": {
+      const { kind, name, detail, op } = (msg.payload ?? {}) as { kind: import('../../../services/schema/env-query').UpdateKind; name: string; detail?: string; op?: 'update' | 'delete' };
+      try {
+        const { generationEnv, generationSchema } = await import('../../../services/schema/env-schema.js');
+        const { updateTemplate } = await import('../../../services/schema/env-query.js');
+        const { stripSchema } = await import('../../../services/schema/placeholders.js');
+        const schema = generationSchema() || 'public';
+        // no schema in what a change says: each environment's schema is its search_path
+        const sql = stripSchema(await updateTemplate(generationEnv(), schema, kind, name, detail ?? '', op), schema);
+        const hint = `${op === 'delete' ? 'delete_from' : 'update'}_${name}`.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+$/, '');
+        webview.postMessage({ type: 'formPrefill', payload: { form: 'freeform', sql, hint } });
+        webview.postMessage({ type: 'updatableOpened', payload: { kind } });
+      } catch (e) { webview.postMessage({ type: 'updatableOpened', payload: { kind, error: e instanceof Error ? e.message : String(e) } }); }
+      return true;
+    }
+
     /* ── Freeform: fill Previous version from the repository / the live test database ── */
     case "previousDefinition": {
       const { requestId, sql } = (msg.payload ?? {}) as { requestId?: number; sql?: string };
       try {
         const { lookupPreviousDefinitions } = await import('../../../forms/llm/generation/generator.js');
         const { sourceLabel } = await import('../../../forms/llm/generation/previous-definition.js');
-        const prev = await lookupPreviousDefinitions(String(sql ?? ''));
+        // CREATE OR REPLACE, and a plain CREATE of something that exists already (Generate makes it CREATE OR REPLACE)
+        const prev = [...await lookupPreviousDefinitions(String(sql ?? '')),
+          ...(await lookupPreviousDefinitions(String(sql ?? ''), false, { plainCreates: true })).filter(p => p.sql || p.unknown)];
         webview.postMessage({ type: 'previousDefinitionResult', payload: { requestId, items: prev.map(p => ({
-          object: p.object.display, kind: p.object.kind, sql: p.sql, source: p.source ? sourceLabel(p.source) : null, sourceKind: p.source?.kind ?? null,
+          object: p.object.display, kind: p.object.kind, sql: p.sql, source: p.source ? sourceLabel(p.source) : null, sourceKind: p.source?.kind ?? null, unknown: p.unknown ?? null,
         })) } });
       } catch (e) {
         webview.postMessage({ type: 'previousDefinitionResult', payload: { requestId, items: [], error: e instanceof Error ? e.message : String(e) } });

@@ -18,9 +18,11 @@ type LintInfo = { state: LintState; msg: string };
 type PrevFound =
   | { state: 'looking' }
   | { state: 'filled'; source: string; sourceKind: 'repo' | 'live'; objects: string[] }
-  | { state: 'new'; objects: string[] };
-type PrevItem = { object: string; sql: string | null; source: string | null; sourceKind: 'repo' | 'live' | null };
-const REPLACES_RX = /create\s+or\s+replace\s+(?:(?:temp|temporary)\s+)?(?:recursive\s+)?(?:function|procedure|view)\b/i;
+  | { state: 'new'; objects: string[] }
+  | { state: 'unknown'; objects: string[]; why: string };
+type PrevItem = { object: string; sql: string | null; source: string | null; sourceKind: 'repo' | 'live' | null; unknown?: string | null };
+// with or without OR REPLACE: a plain CREATE of one that exists already is an update too (DMCR adds OR REPLACE)
+const REPLACES_RX = /create\s+(?:or\s+replace\s+)?(?:(?:temp|temporary)\s+)?(?:recursive\s+)?(?:function|procedure|view)\b/i;
 
 type Props = { visible: boolean; form: string; availableSchemas?: string[]; existingChanges?: string[]; initialState?: FormSnapshot['freeform']; onStateChange?: (p: FormSnapshot['freeform']) => void };
 
@@ -58,7 +60,6 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
   const dbSchema = '';
   const [changeHint, setChangeHint] = useState(initialState?.changeHint || '');
   useEffect(() => { if (initialState?.changeHint) setChangeHint(initialState.changeHint); }, [initialState?.changeHint]);
-  useEffect(() => { if (initialState?.sql) setSql(initialState.sql); }, [initialState?.sql]);
   const [isRepeatable, setIsRepeatable] = useState(false);
   const isRepeatableRef = useRef(false);
   useEffect(() => { isRepeatableRef.current = isRepeatable; }, [isRepeatable]);
@@ -73,7 +74,7 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
   const [streamChunk, setStreamChunk] = useState('');
   const [changeData, setChangeData] = useState<ChangeData | null>(null);
   const [genError, setGenError] = useState<GenError | null>(null);
-  const replaces = REPLACES_RX.test(sql) && !isRepeatable;
+  const replaces = REPLACES_RX.test(sql) && !isRepeatable && (!!prevFound || prevEdited);
 
   /* Report key field changes to parent for snapshot persistence */
   useEffect(() => {
@@ -107,6 +108,13 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
       });
     }, 600);
   }, [requestLint]);
+
+  // SQL sent here (Schema Diff, an update action, Schema Explorer): looked up and checked like pasted SQL
+  useEffect(() => {
+    if (!initialState?.sql) return;
+    setSql(initialState.sql); setScreen('form'); markPrevEdited(false);
+    scheduleLint('current', initialState.sql); lookupPrevious(initialState.sql);
+  }, [initialState?.sql, initialState?.prefillAt]);
 
   const lintNow = useCallback(async (which: 'current' | 'previous', sqlVal: string) => {
     const timers = lintTimersRef.current;
@@ -193,7 +201,9 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
             setPrevFound({ state: 'filled', source: [...new Set(known.map(i => i.source ?? ''))].join(', '), sourceKind: live ? 'live' : 'repo', objects: known.map(i => i.object) });
           } else {
             if (prevAutoRef.current) { setPrevSql(''); setIncludePrev(false); }
-            setPrevFound(items.length ? { state: 'new', objects: items.map(i => i.object) } : null);
+            const unread = items.filter(i => i.unknown);
+            setPrevFound(unread.length ? { state: 'unknown', objects: unread.map(i => i.object), why: unread[0].unknown! }
+              : items.length ? { state: 'new', objects: items.map(i => i.object) } : null);
           }
           prevAutoRef.current = known.length > 0;
           break;
@@ -422,6 +432,11 @@ function PrevSourceChip({ found, edited }: { found: PrevFound | null; edited: bo
   if (found.state === 'new') return (
     <div className="ff-prev-src ff-prev-src--new"><InfoCircleIcon size={12} />
       <span>New: <code>{found.objects.join(', ')}</code> is not in any change or in the test database, so there is nothing to restore; revert drops it. If it exists only on prod, click Override and paste it.</span>
+    </div>
+  );
+  if (found.state === 'unknown') return (
+    <div className="ff-prev-src ff-prev-src--unknown"><WarningTriangleIcon size={12} />
+      <span>DMCR could not read the test database, so it does not know if <code>{found.objects.join(', ')}</code> exists already ({found.why}). If it does, click Override and paste its current definition; otherwise revert would drop it.</span>
     </div>
   );
   return (

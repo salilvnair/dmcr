@@ -9,6 +9,7 @@ import { loadDangerRules, saveDangerRules, resetDangerRules, getDangerRulesDir }
 import { getUserCfgPath } from '../../../storage/runner-paths';
 import { splitConnPassword, redactText } from '../../../services/security/redact';
 import { getAllPrompts as getAllPromptsFromLib, savePrompt as savePromptToLib, resetPrompt as resetPromptInLib, resetAllPrompts } from '../../../storage/prompt-library';
+import { psqlInstallPaths, psqlCandidatesFor } from '../../../services/runner/psql';
 import type { HandlerContext, Message } from "./types";
 import { parseDmcrIni, buildDmcrCfg, cfgEnvList, cfgActiveEnv, cfgProduction, type EnvRules } from "./types";
 import { cfgVariables } from "./dmcr-cfg";
@@ -434,35 +435,6 @@ export async function handleConfigMessage(ctx: HandlerContext, msg: Message): Pr
     default:
       return false;
   }
-}
-
-/** Where the PostgreSQL client usually lives when it is not on PATH, for this OS only (newest version first on Windows) */
-function psqlInstallPaths(): string[] {
-  if (process.platform === 'darwin') return ['/opt/homebrew/bin/psql', '/usr/local/bin/psql', '/Applications/Postgres.app/Contents/Versions/latest/bin/psql'];
-  if (process.platform !== 'win32') return ['/usr/bin/psql', '/usr/local/bin/psql'];
-  const out: string[] = [];
-  for (const root of [process.env['ProgramFiles'], process.env['ProgramFiles(x86)']]) {
-    const base = root && path.join(root, 'PostgreSQL');
-    if (!base || !fs.existsSync(base)) continue;
-    const versions = fs.readdirSync(base).sort((a, b) => (parseFloat(b) || 0) - (parseFloat(a) || 0));
-    for (const v of versions) out.push(path.join(base, v, 'bin', 'psql.exe'));
-  }
-  // pgAdmin 4 ships its own psql (per-user or for all users)
-  for (const root of [process.env['LOCALAPPDATA'] && path.join(process.env['LOCALAPPDATA'], 'Programs'), process.env['ProgramFiles']]) {
-    const exe = root && path.join(root, 'pgAdmin 4', 'runtime', 'psql.exe');
-    if (exe && fs.existsSync(exe)) out.push(exe);
-  }
-  return out;
-}
-
-/** psql to try, in order: a path just typed (not saved yet), dmcr.cfg's psql_path, DMCR_PSQL, PATH, this OS's install folders */
-function psqlCandidatesFor(typed: string): string[] {
-  let saved = '';
-  try {
-    const cfgPath = getUserCfgPath();
-    if (cfgPath && fs.existsSync(cfgPath)) saved = String(parseDmcrIni(fs.readFileSync(cfgPath, 'utf8'))['dmcr']?.['psql_path'] ?? '').trim();
-  } catch { /* unreadable dmcr.cfg: the other places */ }
-  return [...new Set([typed, saved, process.env.DMCR_PSQL, 'psql', ...psqlInstallPaths()].filter(Boolean) as string[])];
 }
 
 /** `psql --version` of one candidate: its first line, or null when it is not there or does not run */

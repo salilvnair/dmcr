@@ -8,11 +8,13 @@ import { FieldHint } from '../components/FieldHint';
 import { nextColumnName } from '../utils/columnName';
 import { ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
 import type { FormSnapshot } from '../types';
+import EditExisting, { type UpdateKind } from '../components/EditExisting';
 import './DdlPage.css';
 
 /* ── Types ─────────────────────────────────────────────────────── */
 type Screen = 'form' | 'progress' | 'result';
-type TableAction = 'alter' | 'create' | 'sequence' | 'grant-tables' | 'grant-sequences' | 'create-schema';
+type TableAction = 'alter' | 'create' | 'sequence' | 'grant-tables' | 'grant-sequences' | 'create-schema' | UpdateAction;
+type UpdateAction = 'update-routine' | 'update-view' | 'update-sequence';
 // k: a stable row key, so a row keeps its own custom-type text when rows above it are added or removed
 type ColumnSpec = { name: string; type: string; k?: number };
 type TableCard = { id: number; table: string; columns: ColumnSpec[]; removed: boolean };
@@ -22,7 +24,10 @@ type Props = { visible: boolean; form: string; availableSchemas?: string[]; exis
 const ACTION_ITEMS: SelectOption[] = [
   { value: 'create',          label: 'CREATE TABLE' },
   { value: 'alter',           label: 'ALTER TABLE \u2014 add columns' },
+  { value: 'update-routine',  label: 'UPDATE FUNCTION / PROCEDURE' },
+  { value: 'update-view',     label: 'UPDATE VIEW' },
   { value: 'sequence',        label: 'CREATE SEQUENCE' },
+  { value: 'update-sequence', label: 'ALTER SEQUENCE' },
   { value: 'grant-tables',    label: 'GRANT \u2014 table privileges' },
   { value: 'grant-sequences', label: 'GRANT \u2014 sequence privileges' },
   { value: 'create-schema',   label: 'CREATE SCHEMA' },
@@ -46,7 +51,8 @@ const COMMON_TYPES: SelectOption[] = [
   { value: 'uuid',         label: 'uuid' },
   { value: 'jsonb',        label: 'jsonb' },
   { value: '__custom__',   label: 'custom\u2026' },
-];
+];/** Changing something that exists: picked from the database, then edited in Freeform */
+const UPDATE_KIND: Partial<Record<TableAction, UpdateKind>> = { 'update-routine': 'routine', 'update-view': 'view', 'update-sequence': 'sequence' };
 
 /* helper: qualify name with default schema if needed */
 function qualify(name: string, schema: string): string {
@@ -401,6 +407,22 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
   if (screen === 'progress') return <ProgressScreen message={progressMsg} streamChunk={streamChunk} form="ddl" />;
   if (screen === 'result' && changeData) return <ChangeCard change={changeData} form={form} />;
 
+  const modeCard = (
+      <div className="ddl-card">
+        <div className="ddl-mode-row">
+          <label className="ddl-field-label">Action</label>
+          <SelectInputView size="md" width={260} options={ACTION_ITEMS} value={action} onChange={v => { setAction(v as TableAction); setStatus(null); }} />
+        </div>
+      </div>
+  );
+  const updateKind = UPDATE_KIND[action];
+  if (updateKind) return (
+    <div className="ddl-page">
+      {modeCard}
+      <div className="ddl-card"><EditExisting kind={updateKind} /></div>
+    </div>
+  );
+
   return (
     <div className="ddl-page">
       {genError && <GenErrorBox error={genError} />}
@@ -408,12 +430,7 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
       {/* Header */}
 
       {/* Mode selector */}
-      <div className="ddl-card">
-        <div className="ddl-mode-row">
-          <label className="ddl-field-label">Action</label>
-          <SelectInputView size="md" width={260} options={ACTION_ITEMS} value={action} onChange={v => { setAction(v as TableAction); setStatus(null); }} />
-        </div>
-      </div>
+      {modeCard}
 
       {/* ── Grant table names (grant-tables mode) ────────────── */}
       {showGrantTableNames && (

@@ -2401,11 +2401,13 @@ DMCR makes one database server for each environment in DMCR Config. You do not a
 
 If you edit an auto server, it is tagged **auto · edited** and DMCR keeps your edits. If you delete one, it stays deleted. **Restore defaults** brings back DMCR's server for every environment, deleted or edited ones too.
 
-The box **Database servers from DMCR Config** shows the **Program** these servers run. **Set** or **Change** it: the command (for example the `python.exe` of the pgsql_mcp venv) and its arguments (`-m app_mcp.server`).
+The box **Database servers from DMCR Config** shows the **Program** these servers run. Normally it says **Built into DMCR**: the server is part of the extension, so there is no Python and nothing to install.
 
-### pgsql_mcp
+To run the Python server `pgsql_mcp` instead, click **Change** and enter its command (the `python.exe` where it is installed) and arguments (`-m app_mcp.server`). If that program does not start, for example because Python is missing, DMCR uses its built-in server and the row shows **Built-in**; point at that badge to see why. **Change** > **Use built-in** goes back to DMCR's own.
 
-`pgsql_mcp` is the PostgreSQL MCP server that comes with DMCR (package `app_mcp`). It gives read-only access to the schema:
+### The tools
+
+The built-in server and `pgsql_mcp` (the same server in Python, package `app_mcp`) have the same tools. They give read-only access to the schema:
 
 | Tool | What it does |
 |---|---|

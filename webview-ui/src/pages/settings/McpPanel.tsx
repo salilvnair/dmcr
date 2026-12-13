@@ -84,6 +84,9 @@ function formToConfig(form: McpForm): McpServer {
   return cfg;
 }
 
+/** the command of DMCR's built-in database server (BUILTIN_COMMAND in src/services/mcp/server/mcp.ts) */
+const BUILTIN = 'dmcr-builtin';
+
 export function McpPanel() {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [loading, setLoading] = useState(false);
@@ -94,7 +97,7 @@ export function McpPanel() {
   const [toolsByServer, setToolsByServer] = useState<Record<string, McpTool[] | null>>({});
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [restartingId, setRestartingId] = useState<string | null>(null);
-  const [dbValidation, setDbValidation] = useState<Record<string, { compliant: boolean; supported: string[]; missing: string[]; error?: string }>>({});
+  const [dbValidation, setDbValidation] = useState<Record<string, { compliant: boolean; supported: string[]; missing: string[]; error?: string; standIn?: string }>>({});
   const [validatingId, setValidatingId] = useState<string | null>(null);
   // the database MCP program DMCR uses for its environment servers
   const [dbProg, setDbProg] = useState<{ command: string; args: string[]; cwd?: string } | null>(null);
@@ -166,8 +169,8 @@ export function McpPanel() {
         setConnectingIds(prev => { const n = new Set(prev); n.delete(id); return n; });
       }
       if (msg.type === 'dbMcpValidation') {
-        const v = msg.payload as { serverId: string; serverName?: string; compliant: boolean; supported: string[]; missing: string[]; error?: string };
-        setDbValidation(prev => ({ ...prev, [v.serverId]: { compliant: v.compliant, supported: v.supported, missing: v.missing, error: v.error } }));
+        const v = msg.payload as { serverId: string; serverName?: string; compliant: boolean; supported: string[]; missing: string[]; error?: string; standIn?: string };
+        setDbValidation(prev => ({ ...prev, [v.serverId]: { compliant: v.compliant, supported: v.supported, missing: v.missing, error: v.error, standIn: v.standIn } }));
         setValidatingId(null);
         if (!v.compliant && v.error) {
           setError(v.error);
@@ -224,6 +227,9 @@ export function McpPanel() {
     setEditing(prev => prev ? { ...prev, [k]: v } : prev);
   }
 
+  // the Python program does not start on this computer: DMCR's built-in server does its work
+  const progStandIn = servers.filter(s => s.managed && !s.customized).map(s => dbValidation[s.id]?.standIn).find(Boolean);
+
   return (
     <div className="bs-mcp-panel">
       <div className="bs-mcp-panel-head">
@@ -274,13 +280,21 @@ export function McpPanel() {
             <input className="bs-custom-provider-input" value={progEdit.args} onChange={e => setProgEdit({ ...progEdit, args: e.target.value })} placeholder="-m app_mcp.server" />
             <ButtonView variant="primary" label="Save" disabled={!progEdit.command.trim()}
               onClick={() => postMsg({ type: 'saveDbMcpProgram', payload: { command: progEdit.command, args: progEdit.args.split(/\s+/).filter(Boolean) } })} />
+            {dbProg?.command !== BUILTIN && <ButtonView variant="ghost" label="Use built-in" title="DMCR's own server: no Python, nothing to install"
+              onClick={() => postMsg({ type: 'saveDbMcpProgram', payload: { command: BUILTIN, args: [] } })} />}
             <ButtonView variant="ghost" label="Cancel" onClick={() => setProgEdit(null)} />
           </div>
         ) : (
           <div className="mcp-auto-prog">
             <span className="mcp-auto-label">Program</span>
-            <code>{dbProg ? `${dbProg.command} ${dbProg.args.join(' ')}` : 'not found: install pgsql_mcp, or set it here'}</code>
-            <ButtonView variant="ghost" label={dbProg ? 'Change' : 'Set'} onClick={() => setProgEdit({ command: dbProg?.command ?? '', args: (dbProg?.args ?? ['-m', 'app_mcp.server']).join(' ') })} />
+            {!dbProg || dbProg.command === BUILTIN || progStandIn
+              ? <b className="mcp-auto-builtin">Built into DMCR</b>
+              : <code>{`${dbProg.command} ${dbProg.args.join(' ')}`}</code>}
+            {progStandIn
+              ? <span className="mcp-auto-note" title={progStandIn}>The Python server did not start, so DMCR uses its own.</span>
+              : (!dbProg || dbProg.command === BUILTIN) && <span className="mcp-auto-note">No Python, nothing to install.</span>}
+            <ButtonView variant="ghost" label="Change" title="Run the Python server (pgsql_mcp) instead"
+              onClick={() => setProgEdit(dbProg && dbProg.command !== BUILTIN ? { command: dbProg.command, args: dbProg.args.join(' ') } : { command: '', args: '-m app_mcp.server' })} />
           </div>
         )}
       </div>
@@ -319,11 +333,14 @@ export function McpPanel() {
                     dbValidation[s.id].compliant ? (
                       <span className="bs-mcp-badge bs-mcp-badge--compliant" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}><CheckIcon size={10} />Compliant</span>
                     ) : (
-                      <span className="bs-mcp-badge bs-mcp-badge--noncompliant" title={`Missing: ${dbValidation[s.id].missing.join(', ')}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}><CloseIcon size={10} />Non-compliant</span>
+                      <span className="bs-mcp-badge bs-mcp-badge--noncompliant" title={dbValidation[s.id].error ?? `Missing: ${dbValidation[s.id].missing.join(', ')}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}><CloseIcon size={10} />{dbValidation[s.id].error ? 'Not running' : 'Non-compliant'}</span>
                     )
                   )}
+                  {dbValidation[s.id]?.standIn && (
+                    <span className="bs-mcp-badge" title={`Its own program did not start, so DMCR's built-in server answers. ${dbValidation[s.id].standIn}`}>Built-in</span>
+                  )}
                   <code className="bs-mcp-row-endpoint">
-                    {s.transport === 'STDIO'
+                    {s.command === BUILTIN ? 'Built into DMCR' : s.transport === 'STDIO'
                       ? `${s.command || '?'} ${Array.isArray(s.args) ? s.args.join(' ') : (s.args || '')}`
                       : s.url || '?'}
                   </code>

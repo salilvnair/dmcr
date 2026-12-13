@@ -76,9 +76,8 @@ Requires **VS Code 1.103+**, and:
   **Settings → DMCR Config**.
 - **A shell for the runner.** PowerShell on Windows (PowerShell 7 `pwsh`, or the
   built-in Windows PowerShell 5.1). Bash and Perl on macOS and Linux.
-- **Optional:** a database MCP server, such as the bundled `pgsql_mcp`
-  (Python 3.10+). Schema Explorer, Schema Diff and the AI checks that read the
-  database use it.
+- **No Python needed.** Schema Explorer, Schema Diff and the AI checks read the
+  database through an MCP server that is built into DMCR.
 
 From the Marketplace (search **DMCR**), or from a `.vsix`:
 
@@ -536,8 +535,10 @@ runner.
 **The runner** keeps its registry in the `dmcr` schema of each database:
 `dmcr.change_log`, `dmcr.event_log`, `dmcr.tags` and `dmcr.repeatable_log`.
 
-**`pgsql_mcp/`** is a reference database MCP server in Python, with 13
-schema tools over stdio. Its database sessions are read-only.
+**The database MCP server** is built in (`src/services/mcp/server/builtin-pg.ts`).
+**`pgsql_mcp/`** is the same 13 read-only schema tools as a Python stdio server:
+DMCR uses it when it is set up, and its own server when it is not or does not
+start. `node test/scripts/mcp-parity.mjs` checks that the two answer the same.
 
 **`local-server/`** is [DMCR Web](#dmcr-web): the same handlers outside VS Code.
 

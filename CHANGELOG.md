@@ -4,6 +4,35 @@ All notable changes to the DMCR extension are documented here.
 
 ---
 
+## [1.2.1] — 2026-12-12
+
+### Added
+
+- **The database MCP server is built in.** Every environment has a working
+  server right after installing DMCR: no Python, nothing to set up. A Python
+  server (`pgsql_mcp`) that is set up is still used; when it does not start,
+  the built-in one takes over.
+- **Update actions.** DDL has UPDATE FUNCTION / PROCEDURE, UPDATE VIEW and
+  ALTER SEQUENCE; DML has UPDATE rows and DELETE rows. Pick the object and
+  Freeform opens with its current definition, or the statement started.
+
+### Fixed
+
+- **Editing a function no longer needs an MCP server.** Without one, DMCR took
+  an existing function for a new one and left the backup and revert to the AI.
+  It now reads the current definition through psql, deploys your SQL as
+  written and reverts to the old version word for word.
+- A pasted `CREATE FUNCTION` (no `OR REPLACE`) of a function that exists
+  already is deployed as `CREATE OR REPLACE`.
+- When the database cannot be read, Freeform and the change card say so
+  instead of calling the function new.
+- An MCP server that does not start shows why (program not found, module not
+  installed) instead of "does not implement required DB capabilities".
+- Editing a working MCP server with settings that fail no longer deletes it.
+- `pgsql_mcp`: `EXPLAIN ANALYZE CREATE TABLE … AS` could create a table through
+  the read-only query tool. It is refused now, and every query is rolled back.
+- `pgsql_mcp`: the columns of keys and constraints come as a list.
+
 ## [1.2.0] — 2026-11-21
 
 The first Marketplace release. Releases and projects that go to test and then

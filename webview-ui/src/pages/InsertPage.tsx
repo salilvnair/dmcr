@@ -9,6 +9,7 @@ import { FieldHint } from '../components/FieldHint';
 import { nextColumnName } from '../utils/columnName';
 import { ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, TrashIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
 import type { FormSnapshot } from '../types';
+import EditExisting from '../components/EditExisting';
 import './InsertPage.css';
 
 /* ── Types ─────────────────────────────────────────────────────── */
@@ -50,6 +51,13 @@ const TYPE_ITEMS: SelectOption[] = [
   { value: 'custom', label: 'custom\u2026' },
 ];
 
+type DmlAction = 'insert' | 'update' | 'delete';
+const DML_ITEMS: SelectOption[] = [
+  { value: 'insert', label: 'INSERT rows' },
+  { value: 'update', label: 'UPDATE rows' },
+  { value: 'delete', label: 'DELETE rows' },
+];
+
 const CONFLICT_ITEMS: SelectOption[] = [
   { value: 'do_nothing', label: 'ON CONFLICT DO NOTHING' },
   { value: 'update', label: 'ON CONFLICT DO UPDATE' },
@@ -62,6 +70,7 @@ function formatTimestampForSql(value: string): string {
 /* ═══════════════════════════════════════════════════════════════ */
 export default function InsertPage({ visible, form, availableSchemas = [], existingChanges = [], initialState, onStateChange }: Props) {
   const [screen, setScreen] = useState<Screen>('form');
+  const [action, setAction] = useState<DmlAction>('insert');
 
   // Form state
   const [tableName, setTableName] = useState(initialState?.tableName || '');
@@ -93,7 +102,7 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
 
   /* Apply prefill when parent updates initialState from Schema Explorer shortcut */
   useEffect(() => {
-    if (initialState?.tableName) setTableName(initialState.tableName);
+    if (initialState?.tableName) { setTableName(initialState.tableName); setAction('insert'); }
   }, [initialState?.tableName]);
 
   useEffect(() => {
@@ -310,11 +319,26 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
 
   const activeCols = columns.filter(c => c.name.trim());
 
+  const modeCard = (
+    <div className="ins-card">
+      <div className="ins-mode-row">
+        <label className="ins-mode-label">Action</label>
+        <SelectInputView size="md" width={260} options={DML_ITEMS} value={action} onChange={v => { setAction(v as DmlAction); setStatus(null); }} />
+      </div>
+    </div>
+  );
+  if (action !== 'insert') return (
+    <div className="ins-page">
+      {modeCard}
+      <div className="ins-card"><EditExisting kind="table" op={action} /></div>
+    </div>
+  );
+
   return (
     <div className="ins-page">
       {genError && <GenErrorBox error={genError} />}
 
-      {/* Header */}
+      {modeCard}
 
       <div className="ins-banner">
         <div className="ins-banner-title">Tip</div>

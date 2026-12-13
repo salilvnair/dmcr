@@ -286,10 +286,10 @@ class PgIntrospector:
             SELECT
                 tc.constraint_name,
                 tc.constraint_type,
-                array_agg(kcu.column_name ORDER BY kcu.ordinal_position) AS columns,
+                array_agg(kcu.column_name::text ORDER BY kcu.ordinal_position) AS columns,
                 pg_get_constraintdef(pgc.oid) AS definition,
                 ccu.table_name AS foreign_table,
-                array_agg(DISTINCT ccu.column_name) FILTER (WHERE tc.constraint_type = 'FOREIGN KEY') AS foreign_columns
+                array_agg(DISTINCT ccu.column_name::text) FILTER (WHERE tc.constraint_type = 'FOREIGN KEY') AS foreign_columns
             FROM information_schema.table_constraints tc
             JOIN pg_catalog.pg_constraint pgc
                 ON pgc.conname = tc.constraint_name
@@ -307,7 +307,8 @@ class PgIntrospector:
 
         return [
             ConstraintInfo(
-                name=r[0], type=r[1], columns=r[2] or [],
+                # the joins repeat the columns of a key over several columns
+                name=r[0], type=r[1], columns=list(dict.fromkeys(r[2] or [])),
                 definition=r[3], foreign_table=r[4],
                 foreign_columns=r[5] if r[5] else None,
             )
@@ -319,7 +320,7 @@ class PgIntrospector:
         rows = conn.execute("""
             SELECT
                 i.relname AS index_name,
-                array_agg(a.attname ORDER BY x.n) AS columns,
+                array_agg(a.attname::text ORDER BY x.n) AS columns,
                 ix.indisunique,
                 ix.indisprimary,
                 pg_get_indexdef(ix.indexrelid) AS definition
@@ -707,7 +708,7 @@ class PgIntrospector:
           - the statement is sent with the extended query protocol (prepare=True), which the
             server rejects if it contains more than one command, so `SELECT 1; COMMIT; ...`
             cannot break out;
-          - it runs in its own READ ONLY transaction with a statement timeout;
+          - it runs in its own READ ONLY transaction with a statement timeout, always rolled back;
           - the first keyword must be a read-only statement, and functions that act on the
             server even when read-only (pg_terminate_backend, pg_sleep, set_config, dblink,
             file readers, ...) are refused.
@@ -730,8 +731,12 @@ class PgIntrospector:
         if blocked:
             raise ValueError(f"'{blocked.group(1)}' is not allowed in read-only exploration queries")
 
+        # PostgreSQL runs EXPLAIN ANALYZE CREATE TABLE ... AS even in a read-only transaction
+        if first_word == "EXPLAIN" and re.search(r"\bCREATE\b", stripped, re.IGNORECASE):
+            raise ValueError("EXPLAIN of a CREATE statement is not allowed in read-only exploration queries")
+
         with self.pool.connection() as conn:
-            with conn.transaction():
+            with conn.transaction(force_rollback=True):
                 conn.execute("SET TRANSACTION READ ONLY")
                 conn.execute(f"SET LOCAL statement_timeout = '{self.STATEMENT_TIMEOUT}'")
                 cur = conn.cursor()

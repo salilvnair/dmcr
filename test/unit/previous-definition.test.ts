@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   identityArgs, definedObject, replacedObjects, replacedObjectsInText, repoPreviousDefinition,
-  previousDefinitionsFor, exactRevertFromPrevious, pinPreviousDefinitions, type LiveDdl,
+  previousDefinitionsFor, exactRevertFromPrevious, pinPreviousDefinitions, createsAsReplace, onlyReplacesObjects, type LiveDdl,
 } from '../../src/forms/llm/generation/previous-definition';
 import { exactRoutineRevert } from '../../src/forms/utils/sql-utils';
 
@@ -149,4 +149,34 @@ test('a previous definition made with a plain CREATE FUNCTION is restored as CRE
     const pinned = pinPreviousDefinitions(`ALTER TYPE lookup_card DROP ATTRIBUTE product;\n${next.replace('SELECT p_product', 'SELECT 1')}`, [{ object: definedObject(next)!, sql: r.sql, source: { kind: 'repo', change: r.change } }]);
     assert.match(pinned, /CREATE OR REPLACE FUNCTION lookup_card_for\(p_code varchar, p_product varchar\)\nRETURNS text LANGUAGE sql AS \$\$ SELECT p_code \|\| p_product \$\$/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* ── Editing a function that exists ── */
+const FN_OLD = `CREATE OR REPLACE FUNCTION is_open(p_status integer)\n RETURNS boolean\n LANGUAGE sql\nAS $function$ SELECT p_status IN (1,2,3) $function$`;
+const FN_NEW = `CREATE FUNCTION is_open(p_status int) RETURNS boolean LANGUAGE sql AS $$ SELECT p_status IN (1,2,3,4) $$;`;
+
+test('a plain CREATE FUNCTION of one that exists is an update: CREATE OR REPLACE, and the old body is its revert', async () => {
+  const live: LiveDdl = { label: 'test', ddl: async () => '', definitions: async () => [FN_OLD.replace('integer', 'text'), FN_OLD] };   // an overload first
+  const prev = await previousDefinitionsFor(FN_NEW, { live, plainCreates: true });
+  assert.match(prev[0].sql!, /IN \(1,2,3\)/);
+  assert.match(prev[0].sql!, /p_status integer/);
+  const deploy = createsAsReplace(FN_NEW, prev.map(p => p.object));
+  assert.match(deploy, /^CREATE OR REPLACE FUNCTION is_open/);
+  assert.match(deploy, /\$\$ SELECT p_status IN \(1,2,3,4\) \$\$/);   // the body keeps its $$
+  assert.ok(onlyReplacesObjects(deploy));
+  assert.match(exactRevertFromPrevious(deploy, await previousDefinitionsFor(deploy, { live }))!, /IN \(1,2,3\)/);
+});
+
+test('a new function stays a plain CREATE; a database that cannot be read is "unknown", not "new"', async () => {
+  const none: LiveDdl = { label: 'test', ddl: async () => '', definitions: async () => [] };
+  const [p] = await previousDefinitionsFor(FN_NEW, { live: none, plainCreates: true });
+  assert.equal(p.sql, null); assert.equal(p.unknown, undefined);
+  const down: LiveDdl = { label: 'test', ddl: async () => '', definitions: async () => { throw new Error('connection refused'); } };
+  const [u] = await previousDefinitionsFor(FN_NEW.replace('CREATE', 'CREATE OR REPLACE'), { live: down });
+  assert.equal(u.sql, null); assert.equal(u.unknown, 'connection refused');
+});
+
+test('only function / procedure / view replacements count as nothing to back up', () => {
+  assert.ok(!onlyReplacesObjects(`${FN_OLD};\nUPDATE orders SET status = 4 WHERE id = 1;`));
+  assert.ok(!onlyReplacesObjects(FN_NEW));
 });

@@ -499,7 +499,7 @@ export default function App() {
             setFormSnapshot(prev => ({ ...prev, ddl: { ...prev?.ddl, ...(table ? { tableName: table } : {}), ...(columns ? { columns } : {}), action: 'alter' } }));
             handleTabChange('ddl');
           } else if (form === 'freeform') {
-            setFormSnapshot(prev => ({ ...prev, freeform: { ...prev?.freeform, ...(sql ? { sql } : {}), ...(hint ? { changeHint: hint } : {}) } }));
+            setFormSnapshot(prev => ({ ...prev, freeform: { ...prev?.freeform, ...(sql ? { sql, prefillAt: Date.now() } : {}), ...(hint ? { changeHint: hint } : {}) } }));
             handleTabChange('freeform');
           } else if (form === 'manual') {
             handleTabChange('manual');   // ManualPage fills itself from the same message

@@ -43,6 +43,8 @@ export type FormSnapshot = {
     changeHint?: string;
     metaAuthor?: string;
     sql?: string;
+    /** when the SQL was sent here: the same SQL sent again still replaces what is in the form */
+    prefillAt?: number;
   };
   /** Conversation page */
   conversation?: {

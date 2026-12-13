@@ -5,13 +5,16 @@
  *   • HTTP  — JSON-RPC POST to a remote/local endpoint
  *   • STDIO — spawns a subprocess (e.g. `python -m app_mcp.server`)
  *             and speaks MCP JSON-RPC over stdin/stdout.
+ * The PostgreSQL server also exists inside DMCR (builtin-pg.ts): used when there is no Python for pgsql_mcp.
  *
  * Ported from ck8t's working MCP implementation.
  */
 import { redactText, maskSecretMap, unmaskSecretMap, maskArgs, unmaskArgs } from '../../security/redact';
 import { storeSecretJson, retrieveSecretJson, deleteSecretJson } from '../../llm/core/secret-store';
 import { spawn, ChildProcess } from 'child_process';
+import { existsSync } from 'fs';
 import { upsert, remove, findById, findAll } from '../../../storage/db';
+import type { BuiltinPgServer } from './builtin-pg';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -238,7 +241,7 @@ export async function mcpListTools(serverId: string, refresh = false): Promise<M
   }
   const server = getServerOrThrow(serverId);
   const tools = await mcpListToolsFromServer(server);
-  _toolCache.set(serverId, tools);
+  if (tools.length || !_lastError.has(serverId)) _toolCache.set(serverId, tools);   // a server that did not answer is asked again
   return tools;
 }
 
@@ -308,12 +311,71 @@ interface StdioSession {
 }
 
 const _stdioSessions = new Map<string, StdioSession>();
+const KILLED = 'MCP process killed';
 
+/* ── Why a server could not be used, per server: shown instead of "does not implement …" ── */
+const _lastError = new Map<string, string>();
+export function mcpLastError(id: string): string | undefined { return _lastError.get(id); }
+
+/**
+ * A stdio server that stopped, in one sentence: what its program printed last, put in words for the usual causes
+ * (wrong path, package not installed, database not reachable, wrong password).
+ */
+export function explainServerExit(command: string, code: number | null, stderr: string): string {
+  const text = redactText(stderr).replace(/\x1b\[[0-9;]*m/g, '');
+  const no = /No module named '?([\w.]+)'?/.exec(text);
+  if (no) return `${command} has no Python module "${no[1]}": the database MCP server is not installed there.`;
+  if (/No connection string provided/.test(text)) return 'It got no database URL: check the environment in DMCR Config.';
+  if (/password authentication failed|no password supplied/i.test(text)) return 'The database refused the password: save the password again in DMCR Config.';
+  const db = /(?:connection (?:to server|failed)|could not translate host name|connection refused|PoolTimeout|couldn't get a connection|database "[^"]*" does not exist)[^\n]*/i.exec(text);
+  if (db) return `It could not connect to the database: ${db[0].trim().slice(0, 220)}`;
+  const last = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean).pop() ?? '';
+  return `Its program stopped${code === null ? '' : ` (exit ${code})`}${last ? `: ${last.slice(0, 260)}` : ' without an error message'}`;
+}
+
+/* ── The built-in PostgreSQL server: the program named BUILTIN_COMMAND, and the stand-in for a pgsql_mcp that does not start ── */
+export const BUILTIN_COMMAND = 'dmcr-builtin';
+const _builtin = new Map<string, BuiltinPgServer>();
+/** server id → why its own program is not used */
+const _standIn = new Map<string, string>();
+export function mcpStandInReason(id: string): string | undefined { return _standIn.get(id); }
+
+/** An environment's own server, or pgsql_mcp run by a Python on this computer: the built-in server can do its work */
+function hasStandIn(server: McpServerConfig): boolean {
+  const program = (server.command ?? '').split(/[\\/]/).pop() ?? '';
+  return !!server.managed || /^(python|py)[\w.-]*$/i.test(program) && (server.args ?? []).includes('app_mcp.server');
+}
+
+async function builtinRpc(server: McpServerConfig, method: string, params: Record<string, unknown>): Promise<McpRpcResponse> {
+  let srv = _builtin.get(server.id);
+  if (!srv) {
+    const [{ BuiltinPgServer: Server }, { resolveEnvRefs }, { extractServerConnUrl }] = await Promise.all([import('./builtin-pg.js'), import('./env-ref.js'), import('./conn-url.js')]);
+    const env = await resolveEnvRefs(server.env);
+    const url = extractServerConnUrl({ args: server.args, env });
+    if (!url) throw new Error('It got no database URL: check the environment in DMCR Config.');
+    const args = server.args ?? [];
+    const flag = args.findIndex(a => a === '--config' || a.startsWith('--config='));
+    const config = flag < 0 ? env['APP_MCP_CONFIG'] : args[flag].slice('--config='.length) || args[flag + 1];
+    // two first calls at once: the one that got here first made it
+    srv = _builtin.get(server.id) ?? new Server(url, { pgOptions: env['PGOPTIONS'], config: config || undefined, cwd: server.cwd || undefined });
+    _builtin.set(server.id, srv);
+  }
+  return { result: await srv.rpc(method, params) } as McpRpcResponse;
+}
+
+/** Stops whatever serves this id: its process, or the built-in server standing in for it */
 function killStdioProcess(serverId: string) {
+  _builtin.get(serverId)?.close();
+  _builtin.delete(serverId);
+  _standIn.delete(serverId);
+  stopProcess(serverId);
+}
+
+function stopProcess(serverId: string) {
   const s = _stdioSessions.get(serverId);
   if (!s) return;
   try { s.proc.kill(); } catch { /* ignore */ }
-  for (const p of s.pending.values()) p.reject(new Error('MCP process killed'));
+  for (const p of s.pending.values()) p.reject(new Error(KILLED));
   s.pending.clear();
   _stdioSessions.delete(serverId);
 }
@@ -336,6 +398,17 @@ async function getOrCreateStdioSession(server: McpServerConfig): Promise<StdioSe
 
   const session: StdioSession = { proc, pending: new Map(), buf: '', ready: false };
   _stdioSessions.set(server.id, session);
+  let stderrTail = '';
+  const fail = (why: string) => {
+    for (const p of session.pending.values()) p.reject(new Error(why));
+    session.pending.clear();
+    if (_stdioSessions.get(server.id) === session) _stdioSessions.delete(server.id);
+  };
+  // the program is not there (or may not run): without this the error went nowhere and every call waited 30 s
+  proc.on('error', (e: NodeJS.ErrnoException) => fail(e.code === 'ENOENT'
+    ? (server.cwd && !existsSync(server.cwd) ? `Its folder ${server.cwd} does not exist.` : `Its program is not on this computer: ${server.command}`)
+    : `Its program could not start: ${e.message}`));
+  proc.stdin!.on('error', () => { /* the program is gone: 'exit' / 'error' says why */ });
 
   proc.stdout!.on('data', (chunk: Buffer) => {
     session.buf += chunk.toString();
@@ -355,21 +428,21 @@ async function getOrCreateStdioSession(server: McpServerConfig): Promise<StdioSe
   });
 
   proc.stderr!.on('data', (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString()).slice(-8000);
     console.warn(`[mcp-stdio] "${server.name}" stderr:`, redactText(chunk.toString().trim()));
   });
 
-  proc.on('exit', (code) => {
+  // 'close', not 'exit': by then everything it printed has been read
+  proc.on('close', (code) => {
     console.log(`[mcp-stdio] "${server.name}" exited (code ${code})`);
-    for (const p of session.pending.values()) p.reject(new Error(`MCP process "${server.name}" exited`));
-    session.pending.clear();
-    _stdioSessions.delete(server.id);
+    fail(explainServerExit(server.command ?? '', code, stderrTail));
   });
 
   // MCP handshake: initialize → initialized notification
   await stdioRpc(session, server, 'initialize', {
     protocolVersion: '2024-11-05',
     capabilities: {},
-    clientInfo: { name: 'dmcr', version: '1.2.0' },
+    clientInfo: { name: 'dmcr', version: '1.2.1' },
   });
   // Send the required 'notifications/initialized' notification (no response expected)
   proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
@@ -409,8 +482,22 @@ async function mcpRpc(
   params: Record<string, unknown>,
 ): Promise<McpRpcResponse> {
   if (server.type === 'stdio') {
-    const session = await getOrCreateStdioSession(server);
-    return stdioRpc(session, server, method, params);
+    if (server.command === BUILTIN_COMMAND || _standIn.has(server.id)) return builtinRpc(server, method, params);
+    let session: StdioSession | undefined;
+    try {
+      session = await getOrCreateStdioSession(server);
+      return await stdioRpc(session, server, method, params);
+    } catch (e) {
+      // no Python, or no pgsql_mcp in it: the program never came up, so the built-in server answers instead
+      const why = e instanceof Error ? e.message : String(e);
+      // a call made at the same moment may have switched already, and stopped this one's process doing so
+      if (_standIn.has(server.id)) return builtinRpc(server, method, params);
+      if (session?.ready || why === KILLED || !hasStandIn(server)) throw e;
+      stopProcess(server.id);
+      _standIn.set(server.id, why);
+      console.warn(`[mcp] "${server.name}" did not start (${redactText(why)}): DMCR's built-in database server answers for it`);
+      return builtinRpc(server, method, params);
+    }
   }
   return httpRpc(server, method, params);
 }
@@ -419,8 +506,10 @@ async function mcpListToolsFromServer(server: McpServerConfig): Promise<McpTool[
   try {
     const res   = await mcpRpc(server, 'tools/list', {});
     const tools = (res.result as { tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> })?.tools ?? [];
+    _lastError.delete(server.id);
     return tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
   } catch (err: unknown) {
+    _lastError.set(server.id, err instanceof Error ? err.message : String(err));
     console.warn(`[mcp] listTools failed for "${server.name}":`, err);
     return [];
   }
@@ -437,5 +526,5 @@ async function mcpCallToolOnServer(
 
 /* ── Cleanup (called from extension.ts deactivate) ── */
 export function disposeMcpService() {
-  for (const id of [..._stdioSessions.keys()]) killStdioProcess(id);
+  for (const id of new Set([..._stdioSessions.keys(), ..._builtin.keys()])) killStdioProcess(id);
 }

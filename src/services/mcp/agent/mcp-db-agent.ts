@@ -333,6 +333,10 @@ export async function discoverAllSchemas(): Promise<string[]> {
 // ── Validation ───────────────────────────────────────────────────────────────
 
 export interface DbServerValidation {
+  /** the server did not answer: why */
+  error?: string;
+  /** DMCR's built-in server answers for it: why its own program is not used */
+  standIn?: string;
   serverId: string;
   serverName: string;
   supported: DbCapability[];
@@ -348,7 +352,12 @@ export async function validateDbServer(serverId: string, serverName?: string): P
   const caps = await resolveDbCapabilities(serverId);
   const supported = [...caps.keys()];
   const missing = REQUIRED_DB_CAPABILITIES.filter(c => !caps.has(c));
+  // no tools at all because the program did not answer: say that, not that it lacks every capability
+  const { mcpLastError, mcpStandInReason } = await import('../server/mcp.js');
+  const why = supported.length ? undefined : mcpLastError(serverId);
   return {
+    ...(why ? { error: `Server "${serverName ?? serverId}" did not start. ${why}` } : {}),
+    standIn: mcpStandInReason(serverId),
     serverId,
     serverName: serverName ?? serverId,
     supported,

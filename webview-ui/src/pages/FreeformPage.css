@@ -198,3 +198,4 @@
 .ff-prev-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ff-prev-head .ff-section-label { margin: 0; }
 .ff-prev-sub { text-transform: none; letter-spacing: 0; font-weight: 400; opacity: .75; margin-left: 6px; }
+.ff-prev-src--unknown { color: var(--dm-c-fbbf24); background: color-mix(in srgb, var(--dm-c-fbbf24) 8%, transparent); border-color: color-mix(in srgb, var(--dm-c-fbbf24) 30%, transparent); }

@@ -124,7 +124,11 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
         const payload = msg.payload as Record<string, unknown>;
         if (payload.id && listServersForUi().some(x => x.id === payload.id && x.managed)) payload.customized = true;
         const isDatabase = payload.category === 'database';
+        const { listServers } = await import('../../../services/mcp/server/mcp.js');
+        const before = listServers().find(x => x.id === payload.id);
         const saved = await upsertServer(payload);
+        // an edit that does not work puts the server back as it was; a new one is not added
+        const undo = async () => { if (before) { await upsertServer({ ...before }); } else { deleteServer(saved.id); } };
 
         if (isDatabase) {
           try {
@@ -133,7 +137,7 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
               new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Validation timed out after 15 s')), 15_000)),
             ]);
             if (!validation.compliant) {
-              deleteServer(saved.id);
+              await undo();
               const missingList = validation.missing.join(', ');
               await postServers();
               webview.postMessage({
@@ -144,7 +148,7 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
                   compliant: false,
                   supported: validation.supported,
                   missing: validation.missing,
-                  error: `Server "${saved.name}" does not implement required DB capabilities: ${missingList}. Cannot add as a database server.`,
+                  error: `${validation.error ?? `Server "${saved.name}" does not implement required DB capabilities: ${missingList}.`} ${before ? 'Your edit was not saved.' : 'It was not added.'}`,
                 },
               });
               return true;
@@ -160,7 +164,7 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
               },
             });
           } catch (valErr) {
-            deleteServer(saved.id);
+            await undo();
             await postServers();
             webview.postMessage({
               type: "dbMcpValidation",
@@ -225,10 +229,10 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
         return true;
       }
       try {
-        const { mcpListTools } = await import('../../../services/mcp/server/mcp.js');
+        const { mcpListTools, mcpLastError } = await import('../../../services/mcp/server/mcp.js');
         const refresh = true;
         const tools = await mcpListTools(id, refresh);
-        webview.postMessage({ type: "mcpTools", payload: { id, tools, error: null } });
+        webview.postMessage({ type: "mcpTools", payload: { id, tools, error: tools.length ? null : mcpLastError(id) ?? null } });
       } catch (e: unknown) {
         webview.postMessage({ type: "mcpTools", payload: { id, tools: [], error: e instanceof Error ? e.message : String(e) } });
       }
@@ -239,9 +243,9 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
       const { id } = (msg.payload ?? {}) as { id?: string };
       if (!id) { webview.postMessage({ type: "mcpRestarted", payload: { id, tools: [], error: "No server id" } }); return true; }
       try {
-        const { restartServer } = await import('../../../services/mcp/server/mcp.js');
+        const { restartServer, mcpLastError } = await import('../../../services/mcp/server/mcp.js');
         const tools = await restartServer(id);
-        webview.postMessage({ type: "mcpRestarted", payload: { id, tools, error: null } });
+        webview.postMessage({ type: "mcpRestarted", payload: { id, tools, error: tools.length ? null : mcpLastError(id) ?? null } });
       } catch (e: unknown) {
         webview.postMessage({ type: "mcpRestarted", payload: { id, tools: [], error: e instanceof Error ? e.message : String(e) } });
       }

@@ -10,6 +10,7 @@
  *      rebuilds that text from its catalog (header layout, $function$ quoting), so it restores the same
  *      object but does not read like the file; the schema is written back as ${schema}.
  * Neither has it: the object is new, and the revert drops it (written by the AI).
+ * The database could not be read: nobody knows whether it is new (`unknown` says why), and the card warns.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -37,11 +38,14 @@ export type PreviousDefinition = {
   /** the statement that restores the previous definition, word for word; null when the object is new */
   sql: string | null;
   source: PreviousSource | null;
+  /** no change defines it and the database could not be read: why. The object may exist. */
+  unknown?: string;
 };
 
 const IDENT = String.raw`(?:"[^"]+"|\$\{[A-Za-z_]\w*\}|[A-Za-z_][\w$]*)`;
 const HEAD_RX = new RegExp(String.raw`^create\s+(?:or\s+replace\s+)?(?:(?:temp|temporary)\s+)?(?:recursive\s+)?(function|procedure|view)\s+(?:(${IDENT})\s*\.\s*)?(${IDENT})`, 'i');
 const DROP_RX = new RegExp(String.raw`^drop\s+(function|procedure|view)\s+(?:if\s+exists\s+)?(?:(${IDENT})\s*\.\s*)?(${IDENT})`, 'i');
+const PLAIN_CREATE_RX = /^create\s+(?!or\s+replace\b)(?:(?:temp|temporary)\s+)?(?:recursive\s+)?(?:function|procedure|view)\b/i;
 const REPLACE_RX = /^create\s+or\s+replace\s+(?:(?:temp|temporary)\s+)?(?:recursive\s+)?(?:function|procedure|view)\b/i;
 
 /** The statement without the comment lines / blocks in front of it. */
@@ -134,6 +138,35 @@ export function definedObject(stmt: string, normSchema: (s: string) => string = 
   return { kind, schema, name, args, display: describe(kind, schema, name, args) };
 }
 
+/** The functions / procedures / views made by a plain CREATE (no OR REPLACE): an update when they exist already. */
+export function plainCreatedObjects(deploySql: string, normSchema?: (s: string) => string): DefinedObject[] {
+  const out: DefinedObject[] = [];
+  for (const st of splitStatements(deploySql)) {
+    if (!PLAIN_CREATE_RX.test(stripLeadingComments(st))) continue;
+    const o = definedObject(st, normSchema);
+    if (o && !out.some(x => sameObject(x, o))) out.push(o);
+  }
+  return out;
+}
+
+/** `sql` with CREATE FUNCTION / PROCEDURE / VIEW written as CREATE OR REPLACE for each of `objects` (they exist already). */
+export function createsAsReplace(sql: string, objects: DefinedObject[], normSchema?: (s: string) => string): string {
+  let out = sql;
+  for (const st of splitStatements(sql)) {
+    const bare = stripLeadingComments(st);
+    if (!PLAIN_CREATE_RX.test(bare)) continue;
+    const o = definedObject(st, normSchema);
+    if (o && objects.some(x => sameObject(x, o))) out = out.replace(bare, () => asReplace(bare));
+  }
+  return out;
+}
+
+/** True when the SQL does nothing but replace functions / procedures / views: no rows change, so nothing is backed up. */
+export function onlyReplacesObjects(sql: string): boolean {
+  const stmts = splitStatements(sql).map(stripLeadingComments).filter(Boolean);
+  return stmts.length > 0 && stmts.every(st => REPLACE_RX.test(st));
+}
+
 const isDrop = (stmt: string) => /^drop\b/i.test(stripLeadingComments(stmt));
 
 /** Same object: kind (routines are one namespace), name, schema (unqualified matches any) and argument types. */
@@ -189,33 +222,44 @@ export function repoPreviousDefinition(changesDir: string, obj: DefinedObject, n
 }
 
 /** Reads one object's definition from the live database (the DB MCP server's get_ddl). */
-export type LiveDdl = { label: string; ddl(schema: string, name: string, type: 'function' | 'view'): Promise<string> };
+export type LiveDdl = {
+  label: string;
+  ddl(schema: string, name: string, type: 'function' | 'view'): Promise<string>;
+  /** Every definition of that name (a function has one per signature), [] when there is none; throws when the database cannot be read. */
+  definitions?(schema: string, name: string, type: 'function' | 'view'): Promise<string[]>;
+};
 
 /**
  * The previous definition of every object `deploySql` replaces: repository first, then the live database.
  * `envSchema` is the generation environment's schema (zp_st): it is what ${schema} means while looking
  * objects up, and live text is written back with ${schema}.
  */
-export async function previousDefinitionsFor(deploySql: string, opts: { changesDir?: string | null; live?: LiveDdl | null; envSchema?: string; toPlaceholder?: (sql: string) => string; inText?: boolean }): Promise<PreviousDefinition[]> {
+export async function previousDefinitionsFor(deploySql: string, opts: { changesDir?: string | null; live?: LiveDdl | null; envSchema?: string; toPlaceholder?: (sql: string) => string; inText?: boolean; plainCreates?: boolean }): Promise<PreviousDefinition[]> {
   const env = opts.envSchema?.toLowerCase();
   const normSchema = (s: string) => (env && s.toLowerCase() === env ? '${schema}' : s);
   const out: PreviousDefinition[] = [];
-  const objects = opts.inText ? replacedObjectsInText(deploySql, normSchema) : replacedObjects(deploySql, normSchema);
+  const objects = opts.inText ? replacedObjectsInText(deploySql, normSchema)
+    : opts.plainCreates ? plainCreatedObjects(deploySql, normSchema) : replacedObjects(deploySql, normSchema);
   for (const object of objects) {
     const repo = opts.changesDir ? repoPreviousDefinition(opts.changesDir, object, normSchema) : null;
     if (repo) { out.push({ object, sql: repo.sql, source: { kind: 'repo', change: repo.change } }); continue; }
     let liveSql: string | null = null;
+    let unknown: string | undefined;
     if (opts.live) {
       const schema = !object.schema || object.schema === '${schema}' ? (opts.envSchema || 'public') : object.schema;
       try {
-        let ddl = (await opts.live.ddl(schema, object.name, object.kind === 'view' ? 'view' : 'function')).trim();
-        if (ddl && opts.toPlaceholder) ddl = opts.toPlaceholder(ddl);
-        // get_ddl gives one overload of a name: use it only when it is this signature
-        const got = ddl ? definedObject(ddl, normSchema) : null;
-        if (got && sameObject(got, object)) liveSql = asReplace(ddl).replace(/;?\s*$/, ';');
-      } catch { /* live database not reachable: treated as unknown */ }
+        const type = object.kind === 'view' ? 'view' : 'function';
+        const found = opts.live.definitions ? await opts.live.definitions(schema, object.name, type) : [await opts.live.ddl(schema, object.name, type)];
+        for (const text of found) {
+          let ddl = text.trim();
+          if (ddl && opts.toPlaceholder) ddl = opts.toPlaceholder(ddl);
+          // a name can have several signatures: only this one is what the change replaces
+          const got = ddl ? definedObject(ddl, normSchema) : null;
+          if (got && sameObject(got, object)) { liveSql = asReplace(ddl).replace(/;?\s*$/, ';'); break; }
+        }
+      } catch (e) { unknown = e instanceof Error ? e.message : String(e); }
     }
-    out.push({ object, sql: liveSql, source: liveSql ? { kind: 'live', server: opts.live!.label } : null });
+    out.push({ object, sql: liveSql, source: liveSql ? { kind: 'live', server: opts.live!.label } : null, ...(unknown ? { unknown } : {}) });
   }
   return out;
 }

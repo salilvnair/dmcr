@@ -15,7 +15,7 @@ export type SelfCheck = {
   /** what this change adds that a saved change already adds (column, table, type, sequence) */
   duplicates?: { changeId: string; project: string; object: string }[];
   /** how the revert of each replaced function / procedure / view was made */
-  previous?: { object: string; from: string; how: 'exact' | 'pinned' | 'new' }[];
+  previous?: { object: string; from: string; how: 'exact' | 'pinned' | 'new' | 'unknown'; why?: string }[];
 };
 
 /** What happened when DMCR ran the generated change for real (rolled back) before showing it. */
@@ -44,8 +44,10 @@ export default function SelfCheckBanner({ check }: { check?: SelfCheck }) {
         <div className="scb-prev">
           {check.previous.map((p, i) => (
             <div key={i}>
-              {p.how === 'new' ? <InfoCircleIcon size={12} /> : /^live /.test(p.from) ? <DatabaseTableIcon size={12} /> : <HistoryClockIcon size={12} />}
-              <span>{p.how === 'new'
+              {p.how === 'unknown' ? <WarningTriangleIcon size={12} /> : p.how === 'new' ? <InfoCircleIcon size={12} /> : /^live /.test(p.from) ? <DatabaseTableIcon size={12} /> : <HistoryClockIcon size={12} />}
+              <span>{p.how === 'unknown'
+                ? <>DMCR could not read the database ({p.why}), so it does not know if <code>{p.object}</code> existed before. Check revert.sql: it must put the old definition back, not drop it</>
+                : p.how === 'new'
                 ? <>New: <code>{p.object}</code> was not defined before, so revert drops it</>
                 : p.how === 'exact'
                   ? <>Revert restores <code>{p.object}</code> word for word, from <b>{p.from}</b></>

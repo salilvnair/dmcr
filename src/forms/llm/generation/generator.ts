@@ -7,7 +7,7 @@ import type { CustomLlmClient } from "../../../services/llm/adapters/types";
 import { buildMcpToolsPrompt, executeMcpToolCalls, buildMcpResultsPrompt, type McpScope } from "../../../services/mcp/agent/mcp-agent";
 import { buildAgentPoolPrompt } from "../../../services/agent-pool";
 import { buildLiveSchemaContext, type LiveDb } from "./live-schema-context";
-import { previousDefinitionsFor, exactRevertFromPrevious, pinPreviousDefinitions, replacedObjects, sourceLabel, type PreviousDefinition } from "./previous-definition";
+import { previousDefinitionsFor, createsAsReplace, exactRevertFromPrevious, pinPreviousDefinitions, replacedObjects, sourceLabel, type PreviousDefinition, type LiveDdl } from "./previous-definition";
 import { runSelfCheck, type SelfCheckResult } from "./self-check";
 import { lintDeploySql, type LintFinding } from "../../../services/lint/lock-lint";
 import { findDuplicates, type Duplicate } from "../../../services/conflicts/duplicates";
@@ -117,24 +117,37 @@ async function generationLiveDb(): Promise<LiveDb | null> {
 }
 
 /**
+ * The live database's definitions of a function / view, for what a change replaces: through the MCP server,
+ * else through psql, so a function is updated (not taken for a new one) without an MCP server too.
+ */
+async function generationDefinitions(): Promise<LiveDdl> {
+  const { generationEnv } = await import('../../../services/schema/env-schema.js');
+  const { currentDefinitions } = await import('../../../services/schema/env-query.js');
+  const env = generationEnv();
+  const definitions = async (schema: string, name: string, type: 'function' | 'view') => (await currentDefinitions(env, schema, name, type)).ddls;
+  return { label: env, definitions, ddl: async (s, n, t) => (await definitions(s, n, t))[0] ?? '' };
+}
+
+/**
  * The previous definition of every function / procedure / view `deploySql` replaces, found by DMCR:
- * the newest change in the repository that defines it, else the live test database through MCP
+ * the newest change in the repository that defines it, else the live test database
  * (see previous-definition.ts). Used by every generation (Freeform, DDL, DML, the Assistant) and by
  * Freeform to fill Previous version.
  */
 // liveOnly: the live database only, not the repository (an import's "before" is the environment it has not run on)
-export async function lookupPreviousDefinitions(deploySql: string, inText = false, opts: { liveOnly?: boolean } = {}): Promise<PreviousDefinition[]> {
+export async function lookupPreviousDefinitions(deploySql: string, inText = false, opts: { liveOnly?: boolean; plainCreates?: boolean } = {}): Promise<PreviousDefinition[]> {
   try {
     const { generationSchema } = await import('../../../services/schema/env-schema.js');
     const { stripSchema } = await import('../../../services/schema/placeholders.js');
     const envSchema = generationSchema();
     const prev = await previousDefinitionsFor(deploySql, {
       changesDir: opts.liveOnly ? null : await generationChangesDir(),
-      live: await generationLiveDb(),
+      live: await generationDefinitions(),
       envSchema,
       // changes are written without a schema: the live definition loses its zp_st. prefix
       toPlaceholder: (s: string) => stripSchema(s, envSchema),
       inText,
+      plainCreates: opts.plainCreates,
     });
     if (prev.length) console.log(`[dmcr-gen] previous definitions: ${prev.map(p => `${p.object.display} from ${sourceLabel(p.source)}`).join('; ')}`);
     return prev;
@@ -142,6 +155,18 @@ export async function lookupPreviousDefinitions(deploySql: string, inText = fals
     console.log(`[dmcr-gen] previous definitions not looked up: ${e instanceof Error ? e.message : String(e)}`);
     return [];
   }
+}
+
+/**
+ * SQL pasted to change a function / procedure / view that exists already, as an update: a plain CREATE fails on it
+ * ("already exists"), so it becomes CREATE OR REPLACE. Objects that are new (or not known) stay as written.
+ */
+export async function existingAsReplace(sql: string): Promise<string> {
+  const known = (await lookupPreviousDefinitions(sql, false, { plainCreates: true })).filter(p => p.sql);
+  if (!known.length) return sql;
+  const { generationSchema } = await import('../../../services/schema/env-schema.js');
+  const env = generationSchema()?.toLowerCase();
+  return createsAsReplace(sql, known.map(p => p.object), s => (env && s.toLowerCase() === env ? '${schema}' : s));
 }
 
 /**
@@ -347,10 +372,12 @@ function dangerName(name: string, deploySql: string): string {
  * Options for a generation. exactRevert: revert.sql DMCR already knows exactly (Freeform's Previous version);
  * it replaces the model's in every round. exactRevertFrom: where that previous definition came from, for the card.
  */
-export interface GenerateOpts { exactRevert?: string; exactRevertFrom?: string }
+export interface GenerateOpts { exactRevert?: string; exactRevertFrom?: string
+  /** deploy.sql as the user wrote it, when it only replaces functions / procedures / views: nothing for the AI to add */
+  exactDeploy?: string }
 
 /** How the revert of a replaced function / procedure / view was made, shown on the card. */
-export type PreviousNote = { object: string; from: string; how: 'exact' | 'pinned' | 'new' };
+export type PreviousNote = { object: string; from: string; how: 'exact' | 'pinned' | 'new' | 'unknown'; why?: string };
 
 /** Fix rounds after a failed self-check (each one is a model call plus a test run). */
 const MAX_REPAIRS = 2;
@@ -372,6 +399,8 @@ async function selfCheckAndRepair(
   const prevCache = new Map<string, PreviousDefinition[]>();
   let previous: PreviousNote[] | undefined;
   let prevForFix: PreviousDefinition[] = [];
+  // a function is replaced, not backed up: the pasted SQL is deploy.sql (a fix round may still correct it)
+  if (opts.exactDeploy) cur.deploySql = opts.exactDeploy;
   for (let round = 0; ; round++) {
     // A revert DMCR knows exactly is not left to the model: Freeform's Previous version, else the previous
     // definitions DMCR finds itself (newest change in the repository, else the live test database via MCP)
@@ -381,15 +410,16 @@ async function selfCheckAndRepair(
     } else {
       if (!prevCache.has(cur.deploySql)) {
         const { track } = await import('../../../services/activity.js');
-        prevCache.set(cur.deploySql, await track('repo', 'Previous definition for revert.sql', 'repository, else the live database (MCP)', () => lookupPreviousDefinitions(cur.deploySql),
-          v => { const f = v.filter(p => p.sql); return f.length ? f.map(p => `${p.object.display} from ${sourceLabel(p.source)}`).join(' · ') : 'nothing replaced: no previous definition needed'; }));
+        prevCache.set(cur.deploySql, await track('repo', 'Previous definition for revert.sql', 'repository, else the live database', () => lookupPreviousDefinitions(cur.deploySql),
+          v => { const f = v.filter(p => p.sql); const u = v.find(p => p.unknown);
+            return u ? `could not read the database: ${u.unknown}` : f.length ? f.map(p => `${p.object.display} from ${sourceLabel(p.source)}`).join(' · ') : 'nothing replaced: no previous definition needed'; }));
       }
       const prev = prevCache.get(cur.deploySql)!;
       prevForFix = prev.filter(p => p.sql);
       const exact = exactRevertFromPrevious(cur.deploySql, prev);
       if (exact) cur.revertSql = exact;
       else cur.revertSql = pinPreviousDefinitions(cur.revertSql, prev);
-      previous = prev.length ? prev.map(p => ({ object: p.object.display, from: sourceLabel(p.source), how: !p.sql ? 'new' as const : exact ? 'exact' as const : 'pinned' as const })) : undefined;
+      previous = prev.length ? prev.map(p => ({ object: p.object.display, from: sourceLabel(p.source), how: p.unknown ? 'unknown' as const : !p.sql ? 'new' as const : exact ? 'exact' as const : 'pinned' as const, ...(p.unknown ? { why: p.unknown } : {}) })) : undefined;
       if (exact) prevForFix = [];
     }
     // danger_ follows what deploy.sql contains now: a draft named danger_ (say, for DROP TABLE)
