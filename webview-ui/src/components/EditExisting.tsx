@@ -10,17 +10,18 @@ const WHAT: Record<UpdateKind, { one: string; many: string; next: string }> = {
   routine: { one: 'function or procedure', many: 'functions or procedures', next: 'Freeform opens with its current definition. Change it there and generate: deploy replaces it, revert puts this version back.' },
   view: { one: 'view', many: 'views', next: 'Freeform opens with its current definition. Change it there and generate: deploy replaces it, revert puts this version back.' },
   sequence: { one: 'sequence', many: 'sequences', next: 'Freeform opens with an ALTER SEQUENCE holding its current settings. Change what you need there and generate.' },
-  table: { one: 'table', many: 'tables', next: 'Freeform opens with the statement started for you. Fill it in and generate: DMCR keeps the old rows so revert can put them back.' },
+  table: { one: 'table', many: 'tables', next: 'Freeform opens with the statement started for you and the table as it is now. Fill it in and generate: DMCR keeps the old rows so revert can put them back.' },
 };
+const ALTER = { ...WHAT.table, next: 'Freeform opens with ALTER TABLE started and the table as it is now. Write what should change (ALTER COLUMN, DROP COLUMN, ADD CONSTRAINT) and generate.' };
 
 /** Something that exists already, picked from the test database and opened in Freeform to be changed. */
-export default function EditExisting({ kind, op = 'update' }: { kind: UpdateKind; op?: 'update' | 'delete' }) {
+export default function EditExisting({ kind, op = 'update' }: { kind: UpdateKind; op?: 'update' | 'delete' | 'alter' }) {
   const [items, setItems] = useState<Item[] | null>(null);
   const [env, setEnv] = useState('');
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   const [opening, setOpening] = useState('');
-  const what = WHAT[kind];
+  const what = op === 'alter' ? ALTER : WHAT[kind];
 
   const load = () => { setItems(null); setError(''); postMsg({ type: 'listUpdatable', payload: { kind } }); };
   useEffect(() => {
@@ -52,7 +53,7 @@ export default function EditExisting({ kind, op = 'update' }: { kind: UpdateKind
         {shown.map(i => (
           <div key={`${i.name}(${i.detail})`} className="eex-row">
             <div className="eex-name">{i.name}{kind === 'routine' && <span>({i.detail})</span>}</div>
-            <ButtonView variant="ghost" iconLeft={<BulkEditIcon size={12} />} label={op === 'delete' ? 'Delete rows' : kind === 'table' ? 'Update rows' : 'Edit'}
+            <ButtonView variant="ghost" iconLeft={<BulkEditIcon size={12} />} label={op === 'delete' ? 'Delete rows' : op === 'alter' ? 'Alter' : kind === 'table' ? 'Update rows' : 'Edit'}
               loading={opening === `${i.name}(${i.detail})`} onClick={() => open(i)} />
           </div>
         ))}

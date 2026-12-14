@@ -4,6 +4,50 @@ All notable changes to the DMCR extension are documented here.
 
 ---
 
+## [1.2.2] — 2026-12-13
+
+### Added
+
+- **The current definition of a table, where you change it.** DML, DDL and
+  Freeform show the table as it is now on the test database. In DML, picking a
+  table fills in its columns; the ones the database fills itself (ids,
+  defaults) are left out and can be added with a click. DDL says when a column
+  or table exists already.
+- DDL: ALTER TABLE — change or drop. Pick the table and Freeform opens with
+  the statement started.
+- **View DDL** in Schema Explorer, in the sidebar and in the Assistant: the eye
+  next to a table, view, function or sequence. A function with several versions
+  shows all of them.
+- **The AI knows every kind of object as it is now.** DMCR reads what your
+  request names from the database before it asks the AI: tables with their
+  triggers, views, materialized views, functions (every version), procedures,
+  sequences, enums, domains and other types. The types a table uses come along,
+  so the AI knows which enum values exist. It works with any database MCP
+  server, and with none (then through psql).
+- The Assistant does the same for a question, on each environment you name, and
+  for "change that SQL" follow-ups.
+- **Settings → LLM Provider → Database definitions sent to the AI**: how many
+  characters go with one request, 60,000 at first (it was a fixed 9,000).
+  Objects are never cut in half, what the SQL changes goes first, and you are
+  told what did not fit. A model that cannot take that much is asked again with
+  less.
+- The database MCP server lists procedures and materialized views, and a
+  table's DDL has its triggers.
+
+### Fixed
+
+- Assistant: "use the MCP server to show the DDL of …" answered that the server
+  may be unavailable. It allowed one lookup where two were needed.
+- Assistant: a table opened in its Schema Explorer kept loading and never showed
+  its columns. What cannot be read now says why, in both explorers.
+- The AI was not given the definition of an object whose name has no underscore
+  (`orders`), and had to ask for it or guess.
+- The DDL of a table has identity and generated columns and quotes mixed-case
+  names. Before, an identity looked like a plain column.
+- Comparing test and prod from the Assistant: equal tables with an id sequence
+  counted as changed when the two schemas have different names.
+- Freeform could lose letters when you typed very fast.
+
 ## [1.2.1] — 2026-12-12
 
 ### Added

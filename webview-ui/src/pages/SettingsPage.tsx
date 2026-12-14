@@ -17,10 +17,12 @@ const SECTION_WAIT: Record<string, string[]> = {
   'sql-policies': ['sqlPoliciesResult'],
   'ai-features': ['aiFeatures'],
   db: ['aiFootprintSettings'],
+  llm: ['aiContextLimit'],
 };
 import { WikiPanel } from './settings/WikiPanel';
 import { PromptLibraryPanel } from './settings/PromptLibraryPanel';
 import { LlmPanel } from './settings/LlmPanel';
+import { AiContextField } from './settings/AiContextField';
 import { CustomPanel } from './settings/CustomPanel';
 import { DbPanel } from './settings/DbPanel';
 import { DevToolsPanel } from './settings/DevToolsPanel';
@@ -115,6 +117,7 @@ export default function SettingsPage({ snapshot, onSnapshotChange, addToast, dbI
         {section === 'llm' && (
           <>
             <LlmPanel    snapshot={snapshot} onSnapshotChange={onSnapshotChange} addToast={addToast} />
+            <AiContextField />
             <CustomPanel snapshot={snapshot} onSnapshotChange={onSnapshotChange} addToast={addToast} />
           </>
         )}

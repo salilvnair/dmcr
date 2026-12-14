@@ -1665,6 +1665,9 @@ body {
   text-align: center;
 }
 
+.dmcr-schema-explorer__ddl { margin-left: auto; display: inline-flex; opacity: 0.45; }
+.dmcr-schema-explorer__obj:hover .dmcr-schema-explorer__ddl, .dmcr-schema-explorer__ddl:focus-within { opacity: 1; }
+
 /* -- AI Footprint multiselect HUD -------------------------------------------- */
 .bs-multiselect-hud {
   position: sticky;

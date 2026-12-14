@@ -8,13 +8,14 @@ import { FieldHint } from '../components/FieldHint';
 import { nextColumnName } from '../utils/columnName';
 import { ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
 import type { FormSnapshot } from '../types';
+import { CurrentTables, TableNameInput, findTable, useCurrentTables } from '../components/CurrentTables';
 import EditExisting, { type UpdateKind } from '../components/EditExisting';
 import './DdlPage.css';
 
 /* ── Types ─────────────────────────────────────────────────────── */
 type Screen = 'form' | 'progress' | 'result';
 type TableAction = 'alter' | 'create' | 'sequence' | 'grant-tables' | 'grant-sequences' | 'create-schema' | UpdateAction;
-type UpdateAction = 'update-routine' | 'update-view' | 'update-sequence';
+type UpdateAction = 'alter-table' | 'update-routine' | 'update-view' | 'update-sequence';
 // k: a stable row key, so a row keeps its own custom-type text when rows above it are added or removed
 type ColumnSpec = { name: string; type: string; k?: number };
 type TableCard = { id: number; table: string; columns: ColumnSpec[]; removed: boolean };
@@ -24,6 +25,7 @@ type Props = { visible: boolean; form: string; availableSchemas?: string[]; exis
 const ACTION_ITEMS: SelectOption[] = [
   { value: 'create',          label: 'CREATE TABLE' },
   { value: 'alter',           label: 'ALTER TABLE \u2014 add columns' },
+  { value: 'alter-table',     label: 'ALTER TABLE \u2014 change or drop' },
   { value: 'update-routine',  label: 'UPDATE FUNCTION / PROCEDURE' },
   { value: 'update-view',     label: 'UPDATE VIEW' },
   { value: 'sequence',        label: 'CREATE SEQUENCE' },
@@ -52,7 +54,7 @@ const COMMON_TYPES: SelectOption[] = [
   { value: 'jsonb',        label: 'jsonb' },
   { value: '__custom__',   label: 'custom\u2026' },
 ];/** Changing something that exists: picked from the database, then edited in Freeform */
-const UPDATE_KIND: Partial<Record<TableAction, UpdateKind>> = { 'update-routine': 'routine', 'update-view': 'view', 'update-sequence': 'sequence' };
+const UPDATE_KIND: Partial<Record<TableAction, UpdateKind>> = { 'alter-table': 'table', 'update-routine': 'routine', 'update-view': 'view', 'update-sequence': 'sequence' };
 
 /* helper: qualify name with default schema if needed */
 function qualify(name: string, schema: string): string {
@@ -84,6 +86,8 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
     return [freshCard(initialState?.tableName || '', cols)];
   });
   const [sameColumns, setSameColumns] = useState(false);
+  // Generate ALTER TABLE in the Schema Explorer, with this form open on another action
+  useEffect(() => { if (initialState?.action) setAction(initialState.action as TableAction); }, [initialState?.action]);
   // No schema: names are written without one; each environment's schema (DMCR Config) is the session search_path
   const defaultSchema = '';
   useEffect(() => {
@@ -142,6 +146,8 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
 
 
   const activeTables = useMemo(() => tables.filter(t => !t.removed), [tables]);
+  // what the named tables look like now
+  const currentTables = useCurrentTables(action === 'alter' || action === 'create' ? activeTables.map(t => t.table) : []);
 
   // ── Message listener ────────────────────────────────────────
   useEffect(() => {
@@ -419,7 +425,7 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
   if (updateKind) return (
     <div className="ddl-page">
       {modeCard}
-      <div className="ddl-card"><EditExisting kind={updateKind} /></div>
+      <div className="ddl-card"><EditExisting kind={updateKind} op={action === 'alter-table' ? 'alter' : 'update'} /></div>
     </div>
   );
 
@@ -460,11 +466,14 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
           </label>
           {activeTables.map((tc, tIdx) => {
             const disabled = sameColumns && tIdx > 0;
+            const now = findTable(currentTables, tc.table);
+            const there = action === 'alter' ? tc.columns.map(c => now?.columns.find(n => n.name.toLowerCase() === c.name.trim().toLowerCase())).filter(c => !!c) : [];
             return (
               <div key={tc.id} className={`ddl-table-card${disabled ? ' disabled' : ''}`}>
                 <div className="ddl-table-hdr">
-                  <input className="ddl-input" value={tc.table} onChange={e => updateTableName(tc.id, e.target.value)}
-                    placeholder="table" />
+                  {action === 'alter'
+                    ? <TableNameInput value={tc.table} onChange={v => updateTableName(tc.id, v)} />
+                    : <input className="ddl-input" value={tc.table} onChange={e => updateTableName(tc.id, e.target.value)} placeholder="table" />}
                   {activeTables.length > 1 && (
                     <IconButtonView size="md" icon={<CloseIcon size={14} />} color="var(--dm-c-f87171)" className="ddl-remove" onClick={() => removeTable(tc.id)} title="Remove table" />
                   )}
@@ -478,9 +487,13 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
                 {!disabled && (
                   <ButtonView variant="secondary" className="ddl-add-col" iconLeft={<PlusIcon size={13} />} label="Add column" onClick={() => addColumn(tc.id)} />
                 )}
+                {there.length > 0 && <div className="ddl-field-warn"><WarningTriangleIcon size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />{there.map(c => `${c!.name} (${c!.type})`).join(', ')} is in the table already. To change it, pick ALTER TABLE {'\u2014'} change or drop.</div>}
+                {action === 'create' && now && <div className="ddl-field-warn"><WarningTriangleIcon size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />{now.name} exists already on {currentTables.env}. To add columns to it, pick ALTER TABLE.</div>}
+                {now && <CurrentTables state={{ ...currentTables, error: '', tables: [now] }} />}
               </div>
             );
           })}
+          {!!currentTables.error && <CurrentTables state={currentTables} />}
           <div className="ddl-top-actions">
             <ButtonView variant="secondary" iconLeft={<PlusIcon size={13} />} label="Add table" onClick={addTable} />
             <ButtonView variant="secondary" iconLeft={<DuplicateIcon size={13} />} label="Duplicate last table" onClick={duplicateTable} />

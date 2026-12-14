@@ -46,6 +46,25 @@ async function serverLabel(serverId?: string): Promise<string> {
   } catch { return 'MCP'; }
 }
 
+/** The current definition of an object through its MCP server: every version of a function that has several. Throws why there is none. */
+async function objectDefinition(schema: string, name: string, kind: string, serverId?: string): Promise<string> {
+  const limit = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the database did not answer in 15 s')), 15_000))]);
+  type Answer = { ddl?: string; definition?: string; sql?: string; error?: unknown; rows?: unknown[][] } | string | null;
+  if (kind === 'function') {
+    const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
+    const all = await limit(callSchemaCapability('run_readonly_query', { limit: 100, sql: `SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = ${q(schema)} AND p.proname = ${q(name)} AND p.prokind IN ('f', 'p') ORDER BY p.oid` }, serverId)).catch(() => null);
+    const rows = all?.success ? (all.data as { rows?: unknown[][] } | null)?.rows ?? [] : [];
+    if (rows.length) return rows.map(r => `${String(r[0]).trim()};\n`).join('\n');
+  }
+  const r = await limit(callSchemaCapability('get_ddl', { schema, name, object_type: kind }, serverId));
+  if (!r.success) throw new Error(r.error ?? 'the MCP server has no tool for it');
+  const d = r.data as Answer;
+  if (d && typeof d === 'object' && d.error) throw new Error(String(d.error));
+  const ddl = typeof d === 'string' ? d : d?.ddl || d?.definition || d?.sql || '';
+  if (!ddl.trim()) throw new Error(`${schema}.${name} was not found. It may have been dropped or renamed: press Refresh.`);
+  return ddl;
+}
+
 export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promise<boolean> {
   const { webview } = ctx;
 
@@ -320,6 +339,8 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
           webview.postMessage({ type: 'mcpObjects', payload: { schema, serverId: objSid, objects: null, error: objResult.error ?? 'No tool matched for object listing' } });
           return true;
         }
+        const said = (objResult.data as { error?: unknown } | null)?.error;
+        if (said) throw new Error(String(said));
         const raw = (objResult.data as { objects?: Array<{ name: string; type: string }> })?.objects ?? [];
         const objects = {
           tables:    raw.filter(o => o.type === 'table').map(o => o.name),
@@ -336,26 +357,28 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
 
     case "describeMcpTable": {
       const { schema, table, serverId: descSid } = (msg.payload ?? {}) as { schema?: string; table?: string; serverId?: string };
-      if (!schema || !table) { webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, columns: null, error: 'Missing params' } }); return true; }
+      if (!schema || !table) { webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, serverId: descSid, columns: null, error: 'Missing params' } }); return true; }
       try {
         const descResult = await Promise.race([
           callSchemaCapability('describe_table', { schema, name: table }, descSid),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out fetching columns')), 15_000)),
         ]);
         if (!descResult.success) {
-          webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, columns: null, error: descResult.error ?? 'No tool matched for table description' } });
+          webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, serverId: descSid, columns: null, error: descResult.error ?? 'No tool matched for table description' } });
           return true;
         }
         const data = descResult.data as { columns?: Array<{ name: string; type?: string; data_type?: string; is_nullable?: boolean; nullable?: boolean; column_default?: string; default_value?: string }> } | null;
+        const said = (descResult.data as { error?: unknown } | null)?.error;
+        if (said) throw new Error(String(said));
         const columns = (data?.columns ?? []).map(c => ({
           name: c.name,
           type: c.type || c.data_type || '',
           nullable: c.nullable ?? c.is_nullable,
           default_value: c.default_value || c.column_default || null,
         }));
-        webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, columns } });
+        webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, serverId: descSid, columns } });
       } catch (e: unknown) {
-        webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, columns: null, error: String(e) } });
+        webview.postMessage({ type: 'mcpTableDesc', payload: { schema, table, serverId: descSid, columns: null, error: e instanceof Error ? e.message : String(e) } });
       }
       return true;
     }
@@ -372,29 +395,22 @@ export async function handleMcpMessage(ctx: HandlerContext, msg: Message): Promi
       return true;
     }
 
+    /* ── Schema Explorer (sidebar, Assistant): an object's current definition, shown or copied ── */
+    case "objectDdl": {
+      const { requestId, schema, name, nodeType, serverId } = msg.payload as { requestId?: number; schema: string; name: string; nodeType: string; serverId?: string };
+      const answer = await objectDefinition(schema, name, nodeType, serverId)
+        .then(ddl => ({ ddl }), (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+      webview.postMessage({ type: 'objectDdl', payload: { requestId, name, ...answer } });
+      return true;
+    }
+
     case "getObjectDefinition": {
       const { schema, name, nodeType, serverId } = msg.payload as { schema: string; name: string; nodeType: string; serverId?: string };
       try {
-        const qualifiedName = schema ? `${schema}.${name}` : name;
-        // Use get_ddl capability — MCP server returns the actual SQL definition
-        const result = await callSchemaCapability('get_ddl', { schema, name, object_type: nodeType }, serverId);
-        let definition = '';
-        if (result?.success) {
-          const data = result.data as { ddl?: string; definition?: string; sql?: string } | string | null;
-          if (typeof data === 'string') {
-            definition = data;
-          } else if (data) {
-            definition = data.ddl || data.definition || data.sql || '';
-          }
-        }
-        if (definition) {
-          await vscode.env.clipboard.writeText(definition);
-          vscode.window.showInformationMessage(`Definition copied to clipboard: ${name}`);
-        } else {
-          vscode.window.showWarningMessage(`No DDL returned for ${qualifiedName}. The MCP server may not support get_ddl for ${nodeType}.`);
-        }
+        await vscode.env.clipboard.writeText(await objectDefinition(schema, name, nodeType, serverId));
+        vscode.window.showInformationMessage(`Definition copied to clipboard: ${name}`);
       } catch (e: unknown) {
-        vscode.window.showErrorMessage(`Failed to get definition: ${e instanceof Error ? e.message : String(e)}`);
+        vscode.window.showErrorMessage(`Could not read the definition of ${name}: ${e instanceof Error ? e.message : String(e)}`);
       }
       return true;
     }

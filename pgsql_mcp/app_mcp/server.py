@@ -449,7 +449,7 @@ def _build_enabled_context(db: PgIntrospector, store: EnabledStore) -> dict[str,
         elif obj_type == "function":
             detail_f = db.describe_function(schema, name)
             if detail_f:
-                section = f"-- FUNCTION: {schema}.{name}({detail_f.arguments}) -> {detail_f.return_type} [{detail_f.language}, {detail_f.volatility}]"
+                section = f"-- FUNCTION: {schema}.{name}({detail_f.arguments}) -> {detail_f.return_type or 'void'} [{detail_f.language}, {detail_f.volatility}]"
                 if detail_f.description:
                     section += f"\n-- Comment: {detail_f.description}"
                 sections.append(section)
@@ -500,7 +500,9 @@ def _compare_schemas_impl(
 ) -> dict:
     """Compare schema objects between primary and secondary database (second_schema: the target's schema name)."""
     second_schema = second_schema or schema
-    second_db = PgIntrospector(second_conn)
+    # with the first database's search_path every name here would read back schema-qualified, and equal tables look changed
+    own_path = f'"{second_schema}", public' if f"search_path={schema}," in os.environ.get("PGOPTIONS", "") else None
+    second_db = PgIntrospector(second_conn, own_path)
     second_db.connect()
 
     try:

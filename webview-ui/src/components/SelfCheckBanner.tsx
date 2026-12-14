@@ -16,6 +16,8 @@ export type SelfCheck = {
   duplicates?: { changeId: string; project: string; object: string }[];
   /** how the revert of each replaced function / procedure / view was made */
   previous?: { object: string; from: string; how: 'exact' | 'pinned' | 'new' | 'unknown'; why?: string }[];
+  /** definitions too big to send to the AI (the limit is in Settings > LLM Provider) */
+  notSent?: { objects: string[]; limit: number; byModel?: boolean };
 };
 
 /** What happened when DMCR ran the generated change for real (rolled back) before showing it. */
@@ -54,6 +56,14 @@ export default function SelfCheckBanner({ check }: { check?: SelfCheck }) {
                   : <>Revert puts back <code>{p.object}</code> word for word, from <b>{p.from}</b></>}</span>
             </div>
           ))}
+        </div>
+      )}
+      {!!check.notSent?.objects.length && (
+        <div className="scb-prev">
+          <div>
+            <WarningTriangleIcon size={12} />
+            <span>Too big to send to the AI: <code>{check.notSent.objects.join(', ')}</code>. Check the parts that use {check.notSent.objects.length === 1 ? 'it' : 'them'}, or {check.notSent.byModel ? 'pick an AI model that takes more text' : `raise the limit (${check.notSent.limit.toLocaleString('en-US')} characters)`} in Settings, LLM Provider</span>
+          </div>
         </div>
       )}
       {check.error && check.status !== 'passed' && <pre className="scb-error">{check.error}</pre>}

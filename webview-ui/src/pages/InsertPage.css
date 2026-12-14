@@ -110,6 +110,7 @@ select.ins-input { cursor: pointer; }
   background: color-mix(in srgb, var(--dm-c-6366f1) 3%, transparent); padding: 12px 14px; margin: 10px 0;
 }
 .ins-field-warn { font-size: 11.5px; color: var(--dm-c-fbbf24); margin-top: 5px; }
+.ins-field-warn svg { display: inline-block; }
 
 /* Action rows */
 .ins-top-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }

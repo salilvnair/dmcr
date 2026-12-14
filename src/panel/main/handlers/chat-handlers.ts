@@ -55,6 +55,89 @@ function findPending(mem: Record<string, PendingGeneration>, id: string | undefi
   return s ? [s[0], s[1]] : undefined;
 }
 
+/** The {"mcpToolCalls": [...]} object an AI answer asks for tools with, also when it wraps it in prose or a code block. */
+function toolCallsIn(text: string): Array<{ tool: string; args: Record<string, unknown> }> {
+  const k = text.indexOf('"mcpToolCalls"');
+  if (k === -1) return [];
+  const a = text.lastIndexOf('{', k);
+  if (a === -1) return [];
+  let depth = 0, inStr = false;
+  for (let i = a; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) { if (ch === '\\') i++; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) {
+      try { const p = JSON.parse(text.slice(a, i + 1)); return Array.isArray(p.mcpToolCalls) ? p.mcpToolCalls : []; } catch { return []; }
+    }
+  }
+  return [];
+}
+
+/**
+ * The DMCR Config environments for a question about the database: each one's schema and database server, so
+ * "the orders table" can be looked up without a schema. Which database it is about is DMCR's call, not the AI's:
+ * the one environment the question names, else the active one; naming more than one opens them all.
+ */
+async function questionEnvironments(question: string, opts: { all?: boolean } = {}): Promise<{ scope: { dbServerId?: string; envName?: string }; section: string; /** the ones it is about: named, else the active one */ envs: string[] }> {
+  try {
+    const { cfgEnvSchemas, cfgEnvConns, managedId } = await import('../../../services/mcp/server/env-servers.js');
+    const schemas = cfgEnvSchemas();
+    const envs = Object.keys(schemas);   // the active environment first
+    const says = (e: string) => new RegExp(`\\b${e.replace(/[^A-Za-z0-9_-]/g, '')}\\b`, 'i').test(question);
+    const named = envs.filter(says);
+    const every = [...new Set([...envs, ...Object.keys(cfgEnvConns())])];
+    const about = every.filter(says);
+    const on = opts.all ? undefined : named.length === 1 ? named[0] : named.length === 0 ? envs[0] : undefined;
+    const lines = Object.entries(schemas).filter(([env]) => !on || env === on)
+      .map(([env, sch]) => `  ${env}: schema ${sch} · its database server is "${managedId(env)}" (call its tools as "${managedId(env)}.<tool>")`);
+    return {
+      envs: about.length ? about : every.slice(0, 1),
+      scope: on ? { dbServerId: managedId(on), envName: on } : {},
+      section: lines.length ? `\n\n━━━ ENVIRONMENTS (DMCR Config) ━━━\nEach environment has its own schema (set in DMCR Config); DMCR runs changes there as their search_path, so change files and the user name tables WITHOUT a schema.${on ? ` This question is answered on ${on}: use its schema and its tools, and say it is ${on}.` : ' A table name, or ${schema}, without an environment means the first one below (the active environment): say which.'}\n${lines.join('\n')}` : '',
+    };
+  } catch { return { scope: {}, section: '', envs: [] }; /* no DMCR Config: tools only */ }
+}
+
+/** What the AI is told about the definitions DMCR read for it before asking. */
+const READ_FOR_YOU = '\n\nDMCR read the definitions above from the live database just now, for this question: they are current. Answer from them; request tools only for what is not there.';
+/** Says in an answer which definitions were too big to send and not looked up either, above its "Next:" suggestions. */
+function withNotSentNote(answer: string, ctx: { omitted: string[]; limit: number; byModel?: boolean }, first: string): string {
+  const asked = JSON.stringify(toolCallsIn(first));
+  const missed = ctx.omitted.filter(o => !asked.includes(`"${o.split(' (')[0]}"`));
+  if (!missed.length) return answer;
+  const note = `> **Too big to send with your question:** ${missed.join(', ')}. ${ctx.byModel ? 'The AI model cannot take more: pick a bigger one' : `The limit is ${ctx.limit.toLocaleString('en-US')} characters: raise it`} in Settings \u2192 LLM Provider.`;
+  const next = /\n+(Next:[^\n]*)\s*$/.exec(answer);
+  return next ? `${answer.slice(0, next.index)}\n\n${note}\n\n${next[1]}` : `${answer}\n\n${note}`;
+}
+
+/**
+ * Goes on from an AI answer that asks for database tools: they run (read-only), the AI gets their results and may ask
+ * for more, since a first look often leads to a second (schemas, then the table's DDL). A few rounds at most.
+ */
+async function answerWithTools(first: string, o: { system: string; question: string; conversationId: string; scope?: { dbServerId?: string; envName?: string }; token: vscode.CancellationToken; progress: (text: string) => void }): Promise<string> {
+  const { callActiveLlmOnce, mcpToolErrors } = await import('../../../services/llm/core/llm-client.js');
+  const ROUNDS = 4;
+  let text = first, found = '';
+  const errors: string[] = [];
+  for (let round = 1; round <= ROUNDS; round++) {
+    const calls = toolCallsIn(text);
+    if (!calls.length) return text;
+    o.progress(`Reading the database (${calls.length} tool call${calls.length === 1 ? '' : 's'})\u2026`);
+    const results = await executeMcpToolCalls(calls, o.conversationId, o.scope);
+    errors.push(...mcpToolErrors(calls, results));
+    found += buildMcpResultsPrompt(results);
+    o.progress('Writing the answer\u2026');
+    text = await callActiveLlmOnce(o.system + '\n\n' + found,
+      `Based on the tool results above, answer in clear markdown${round === ROUNDS ? ' (do not request more tools)' : '; request more tools only if they are needed to answer'}:\n\n${o.question}`,
+      0.3, o.token, 'answering with the database results');
+  }
+  if (!toolCallsIn(text).length) return text;
+  return errors.length
+    ? `# Database not reachable\n\nI couldn't read it from the database:\n\n${errors.map(e => `- ${e}`).join('\n')}\n\nDMCR couldn't use that database's connection. Check it in Settings \u2192 Databases and press Test.`
+    : "# No answer from the database\n\nI couldn't get an answer from the database tools. Try asking again, naming the table and the environment.";
+}
+
 export async function handleChatMessage(ctx: HandlerContext, msg: Message): Promise<boolean> {
   setSelfCheckContext(ctx.extensionPath, ctx.extensionContext);
   const { webview } = ctx;
@@ -374,22 +457,8 @@ export async function handleChatMessage(ctx: HandlerContext, msg: Message): Prom
           progress2(`${getAgentName('SQL_FAQ_AGENT')} answering\u2026`);
           const t0sf = Date.now();
           // The live database tools (the MCP servers DMCR keeps for test / prod, plus any you added),
-          // and what ${schema} is on each environment, so "tables in ${schema}" can be answered.
-          // Which database the question is about is DMCR's call, not the AI's: the one environment the
-          // question names, else the active one; naming more than one opens them all
-          let scope: { dbServerId?: string; envName?: string } = {};
-          let envSection = '';
-          try {
-            const { cfgEnvSchemas, managedId } = await import('../../../services/mcp/server/env-servers.js');
-            const schemas = cfgEnvSchemas();
-            const envs = Object.keys(schemas);   // the active environment first
-            const named = envs.filter(e => new RegExp(`\\b${e.replace(/[^A-Za-z0-9_-]/g, '')}\\b`, 'i').test(resolvedUserText));
-            const on = named.length === 1 ? named[0] : named.length === 0 ? envs[0] : undefined;
-            if (on) scope = { dbServerId: managedId(on), envName: on };
-            const lines = Object.entries(schemas).filter(([env]) => !on || env === on)
-              .map(([env, sch]) => `  ${env}: schema ${sch} · its database server is "${managedId(env)}" (call its tools as "${managedId(env)}.<tool>")`);
-            if (lines.length) envSection = `\n\n━━━ ENVIRONMENTS (DMCR Config) ━━━\nEach environment has its own schema (set in DMCR Config); DMCR runs changes there as their search_path, so change files and the user name tables WITHOUT a schema.${on ? ` This question is answered on ${on}: use its schema and its tools, and say it is ${on}.` : ' A table name, or ${schema}, without an environment means the first one below (the active environment): say which.'}\n${lines.join('\n')}`;
-          } catch { /* no DMCR Config: tools only */ }
+          // limited to the one database the question is about
+          const { scope, section: envSection, envs: envsSf } = await questionEnvironments(resolvedUserText);
           const sqlFaqTools = await buildMcpToolsPrompt(scope);
           const sqlFaqPrompt = getResolvedPrompt('SQL_FAQ_AGENT', { ...chatVars, toolList: sqlFaqTools }) + envSection;
           const sqlFaqUserMsg = getResolvedUserPrompt('SQL_FAQ_AGENT', chatVars);
@@ -399,48 +468,17 @@ export async function handleChatMessage(ctx: HandlerContext, msg: Message): Prom
           let reply = await withActivitySf(postActivitySf, activeFamily2 || 'AI', async () => {
             // one step at a time: the AI asks for tools, they run (read-only), the AI goes on with their
             // results; a few rounds at most, since a first look often leads to a second (schemas \u2192 DDL)
-            const { callActiveLlmOnce, mcpToolErrors } = await import('../../../services/llm/core/llm-client.js');
-            // the {"mcpToolCalls": [...]} object, also when the AI wraps it in prose or a code block
-            const toolCallsIn = (text: string): Array<{ tool: string; args: Record<string, unknown> }> => {
-              const k = text.indexOf('"mcpToolCalls"');
-              if (!sqlFaqTools || k === -1) return [];
-              const a = text.lastIndexOf('{', k);
-              if (a === -1) return [];
-              let depth = 0, inStr = false;
-              for (let i = a; i < text.length; i++) {
-                const ch = text[i];
-                if (inStr) { if (ch === '\\') i++; else if (ch === '"') inStr = false; continue; }
-                if (ch === '"') inStr = true;
-                else if (ch === '{') depth++;
-                else if (ch === '}' && --depth === 0) {
-                  try { const p = JSON.parse(text.slice(a, i + 1)); return Array.isArray(p.mcpToolCalls) ? p.mcpToolCalls : []; } catch { return []; }
-                }
-              }
-              return [];
-            };
-            let found = '';
-            const errors: string[] = [];
+            const { callActiveLlmOnce } = await import('../../../services/llm/core/llm-client.js');
             // what DMCR knows (changes, releases, what is applied where): read first, a step of its own each
             const { buildDmcrStateContext } = await import('../../../services/assistant/dmcr-state.js');
-            const withState = sqlFaqPrompt + await buildDmcrStateContext(conversationId) + REPLY_FORMAT;
-            let text = await callActiveLlmOnce(withState, sqlFaqUserMsg, 0.3, cts2.token, 'answering');
-            for (let round = 1; round <= 3; round++) {
-              const calls = toolCallsIn(text);
-              if (!calls.length) return text;
-              progress2(`Reading the database (${calls.length} tool call${calls.length === 1 ? '' : 's'})\u2026`);
-              const results = await executeMcpToolCalls(calls, conversationId, scope);
-              errors.push(...mcpToolErrors(calls, results));
-              found += buildMcpResultsPrompt(results);
-              progress2('Writing the answer\u2026');
-              const last = round === 3;
-              text = await callActiveLlmOnce(withState + '\n\n' + found,
-                `Based on the tool results above, answer in clear markdown${last ? ' (do not request more tools)' : '; request more tools only if they are needed to answer'}:\n\n${resolvedUserText}`,
-                0.3, cts2.token, 'answering with the database results');
-            }
-            if (!toolCallsIn(text).length) return text;
-            return errors.length
-              ? `# Database not reachable\n\nI couldn't read it from the database:\n\n${errors.map(e => `- ${e}`).join('\n')}\n\nDMCR couldn't use that database's connection. Check it in Settings \u2192 Databases and press Test.`
-              : "# No answer from the database\n\nI couldn't get an answer from the database tools. Try asking again, naming the table and the environment.";
+            // and what the question names, as it is in the database now: the AI does not have to think of looking
+            const { questionSchemaContext, askWithin } = await import('../../../forms/llm/generation/generator.js');
+            const state = sqlFaqPrompt + await buildDmcrStateContext(conversationId);
+            const systemFor = (c: { text: string }) => state + (c.text && c.text + READ_FOR_YOU) + REPLY_FORMAT;
+            const { answer: first, ctx: defs } = await askWithin(await questionSchemaContext(resolvedUserText, envsSf),
+              c => callActiveLlmOnce(systemFor(c), sqlFaqUserMsg, 0.3, cts2.token, 'answering'));
+            const answer = sqlFaqTools ? await answerWithTools(first, { system: systemFor(defs), question: resolvedUserText, conversationId, scope, token: cts2.token, progress: progress2 }) : first;
+            return answer.includes('"agentPoolCall"') ? answer : withNotSentNote(answer, defs, first);
           });
           insertAudit({ conversation_id: conversationId, stage: 'SQL_FAQ_AGENT_OUTPUT', model: activeFamily2 || 'copilot', system_prompt: sqlFaqPrompt, user_prompt: resolvedUserText, request_payload: JSON.stringify({ messages: [{ role: 'system', content: sqlFaqPrompt.slice(0, 2000) }, { role: 'user', content: sqlFaqUserMsg.slice(0, 2000) }], temperature: 0.3 }), response_payload: JSON.stringify({ text: reply }), duration_ms: Date.now() - t0sf, meta: JSON.stringify({ userInput: userText }) });
 
@@ -505,7 +543,10 @@ export async function handleChatMessage(ctx: HandlerContext, msg: Message): Prom
           };
           const refinePrompt   = getResolvedPrompt('SQL_REFINE_AGENT', refineVars);
           const refineUserMsg  = getResolvedUserPrompt('SQL_REFINE_AGENT', refineVars);
-          const refineReply = await callLlm(refinePrompt, refineUserMsg, 0.2, 'refining your change');
+          // the tables and functions of the change, and any the request adds, as they are now
+          const { liveSchemaContextFor, askWithin } = await import('../../../forms/llm/generation/generator.js');
+          const { answer: refineReply } = await askWithin(await liveSchemaContextFor(`${resolvedUserText}\n\n${priorSql.deploy_sql}`),
+            c => callLlm(refinePrompt + c.text, refineUserMsg, 0.2, 'refining your change'));
 
           // Parse the JSON response from the refine agent
           let refinedChange: { changeName: string; deploySql: string; verifySql: string; revertSql: string; metaJson?: string } | null = null;
@@ -558,15 +599,22 @@ export async function handleChatMessage(ctx: HandlerContext, msg: Message): Prom
           // what DMCR knows (changes, releases, what is applied where), next to the live tools
           const { buildDmcrStateContext: dmcrStateM } = await import('../../../services/assistant/dmcr-state.js');
           // the reply format applies when it answers (a tool request stays the plain JSON the tools need)
-          const mcpToolAgentPrompt = getResolvedPrompt('MCP_TOOL_AGENT', { toolList: toolsPrompt }) + configuredConnsSection + await dmcrStateM(conversationId)
+          // each environment's schema: a table named without one is looked up at once
+          const { section: envSectionM, envs: envsM } = await questionEnvironments(resolvedUserText, { all: true });
+          const { questionSchemaContext, askWithin } = await import('../../../forms/llm/generation/generator.js');
+          const mcpBase = getResolvedPrompt('MCP_TOOL_AGENT', { toolList: toolsPrompt }) + configuredConnsSection + envSectionM + await dmcrStateM(conversationId);
+          const mcpPromptFor = (c: { text: string }) => mcpBase + (c.text && c.text + READ_FOR_YOU)
             + '\n\nWhen you answer instead of requesting tools, use this format:' + REPLY_FORMAT;
           const mcpToolAgentUserMsg = getResolvedUserPrompt('MCP_TOOL_AGENT', chatVars);
 
-          const firstReply = await callLlm(mcpToolAgentPrompt, mcpToolAgentUserMsg, 0.1, 'choosing the tools');
+          // DMCR runs the tools itself (callActiveLlm would allow one lookup only, then answer "couldn't retrieve")
+          const { callActiveLlmOnce: askOnce } = await import('../../../services/llm/core/llm-client.js');
+          const { answer: firstReply, ctx: defsM } = await askWithin(await questionSchemaContext(resolvedUserText, envsM),
+            c => askOnce(mcpPromptFor(c), mcpToolAgentUserMsg, 0.1, cts2.token, 'choosing the tools'));
+          const mcpToolAgentPrompt = mcpPromptFor(defsM);
 
           // Check for SchemaServerPicker — agent signals it needs user to pick a server
           let schemaPickerPayload: { type: string; question: string; servers: { id: string; name: string; connAvailable: boolean }[] } | null = null;
-          let toolCallsToExecute: Array<{ tool: string; args: Record<string, unknown> }> = [];
           try {
             const jsonStart = firstReply.indexOf('{');
             const jsonEnd   = firstReply.lastIndexOf('}');
@@ -583,30 +631,19 @@ export async function handleChatMessage(ctx: HandlerContext, msg: Message): Prom
                     connAvailable: hasServerConn(s),
                   })),
                 };
-              } else if (parsed.mcpToolCalls && Array.isArray(parsed.mcpToolCalls)) {
-                toolCallsToExecute = parsed.mcpToolCalls;
               }
             }
-          } catch { /* no tool calls */ }
+          } catch { /* not a picker */ }
 
           if (schemaPickerPayload) {
             // Return interactive picker — no LLM synthesis needed
             insertAudit({ conversation_id: conversationId, stage: 'MCP_TOOL_AGENT_OUTPUT', model: activeFamily2 || 'copilot', system_prompt: mcpToolAgentPrompt.slice(0, 500), user_prompt: resolvedUserText, request_payload: JSON.stringify({ type: 'SchemaServerPicker' }), response_payload: JSON.stringify(schemaPickerPayload), duration_ms: Date.now() - t0mcp, meta: JSON.stringify({ userInput: userText, interactivePicker: true }) });
             webview.postMessage({ type: 'reply', msgId, text: JSON.stringify(schemaPickerPayload) });
           } else {
-            let finalReply = '';
-            if (toolCallsToExecute.length > 0) {
-              progress2(`Executing ${toolCallsToExecute.length} MCP tool call(s)…`);
-              const toolResults = await executeMcpToolCalls(toolCallsToExecute, conversationId);
-              const resultsContext = buildMcpResultsPrompt(toolResults);
-              const synthesisPrompt = mcpToolAgentPrompt + '\n\n' + resultsContext;
-              const synthesisUserMsg = `Based on the MCP tool results above, provide a clear human-readable markdown answer to:\n\n${resolvedUserText}`;
-              progress2('Synthesizing results…');
-              finalReply = await callLlm(synthesisPrompt, synthesisUserMsg, 0.3, 'answering with the tool results');
-            } else {
-              finalReply = firstReply;
-            }
-            insertAudit({ conversation_id: conversationId, stage: 'MCP_TOOL_AGENT_OUTPUT', model: activeFamily2 || 'copilot', system_prompt: mcpToolAgentPrompt.slice(0, 500), user_prompt: resolvedUserText, request_payload: JSON.stringify({ messages: [{ role: 'system', content: mcpToolAgentPrompt.slice(0, 2000) }, { role: 'user', content: mcpToolAgentUserMsg.slice(0, 2000) }], temperature: 0.1 }), response_payload: JSON.stringify({ text: finalReply.slice(0, 4000) }), duration_ms: Date.now() - t0mcp, meta: JSON.stringify({ userInput: userText, toolCallsExecuted: toolCallsToExecute.map(t => t.tool) }) });
+            const finalReply = withNotSentNote(toolsPrompt
+              ? await answerWithTools(firstReply, { system: mcpToolAgentPrompt, question: resolvedUserText, conversationId, token: cts2.token, progress: progress2 })
+              : firstReply, defsM, firstReply);
+            insertAudit({ conversation_id: conversationId, stage: 'MCP_TOOL_AGENT_OUTPUT', model: activeFamily2 || 'copilot', system_prompt: mcpToolAgentPrompt.slice(0, 500), user_prompt: resolvedUserText, request_payload: JSON.stringify({ messages: [{ role: 'system', content: mcpToolAgentPrompt.slice(0, 2000) }, { role: 'user', content: mcpToolAgentUserMsg.slice(0, 2000) }], temperature: 0.1 }), response_payload: JSON.stringify({ text: finalReply.slice(0, 4000) }), duration_ms: Date.now() - t0mcp, meta: JSON.stringify({ userInput: userText, toolCallsExecuted: toolCallsIn(firstReply).map(t => t.tool) }) });
             webview.postMessage({ type: 'reply', msgId, text: JSON.stringify({ type: 'text', rawText: finalReply, agent: 'McpToolAgent', ms: Date.now() - t0Intent }) });
           }
 

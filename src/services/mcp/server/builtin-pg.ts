@@ -14,6 +14,7 @@ import { redactText } from '../../security/redact';
 import { BUILTIN_TOOLS } from './builtin-pg-tools';
 import { Db, explainDb } from './builtin-pg-db';
 import Cursor = require('pg-cursor');
+import { tableDdlText } from '../../schema/table-ddl';
 
 type Args = Record<string, unknown>;
 type Row = unknown[];
@@ -83,7 +84,9 @@ async function listObjects(db: Db, schema: string): Promise<DbObject[]> {
   const add = (name: unknown, type: string) => out.push({ schema, name: String(name), type, description: null });
   // ordered by the catalog's own column (its collation), as pgsql_mcp does
   for (const [name, kind] of await db.rows('SELECT t.table_name::text, t.table_type::text FROM information_schema.tables t WHERE t.table_schema = $1 ORDER BY t.table_name', [schema])) add(name, kind === 'VIEW' ? 'view' : 'table');
-  const functions = await db.rows("SELECT r.routine_name::text FROM information_schema.routines r WHERE r.routine_schema = $1 AND r.routine_type = 'FUNCTION' ORDER BY r.routine_name", [schema]);
+  // information_schema does not know materialized views
+  for (const [name] of await db.rows("SELECT c.relname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'm' ORDER BY c.relname", [schema])) add(name, 'view');
+  const functions = await db.rows("SELECT r.routine_name::text FROM information_schema.routines r WHERE r.routine_schema = $1 AND r.routine_type IN ('FUNCTION', 'PROCEDURE') ORDER BY r.routine_name", [schema]);
   for (const name of new Set(functions.map(r => r[0]))) add(name, 'function');
   for (const [name] of await db.rows('SELECT s.sequence_name::text FROM information_schema.sequences s WHERE s.sequence_schema = $1 ORDER BY s.sequence_name', [schema])) add(name, 'sequence');
   for (const [name] of await db.rows("SELECT t.typname::text FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = $1 AND t.typtype = 'e' ORDER BY t.typname", [schema])) add(name, 'enum');
@@ -92,9 +95,15 @@ async function listObjects(db: Db, schema: string): Promise<DbObject[]> {
 
 async function describeTable(db: Db, schema: string, name: string) {
   const at = [schema, name];
-  const columns = (await db.rows(`SELECT column_name::text, data_type::text, is_nullable::text, column_default::text,
+  let found = await db.rows(`SELECT column_name::text, data_type::text, is_nullable::text, column_default::text,
       ordinal_position::int, character_maximum_length::int, numeric_precision::int
-    FROM information_schema.columns c WHERE table_schema = $1 AND table_name = $2 ORDER BY c.ordinal_position`, at))
+    FROM information_schema.columns c WHERE table_schema = $1 AND table_name = $2 ORDER BY c.ordinal_position`, at);
+  // a materialized view: information_schema does not list it
+  const materialized = found.length ? [] : await db.rows(`SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), 'YES', NULL, a.attnum::int, NULL, NULL
+    FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'm' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, at);
+  if (materialized.length) found = materialized;
+  const columns = found
     .map(r => ({
       name: String(r[0]), data_type: String(r[1]), is_nullable: r[2] === 'YES', column_default: r[3] as string | null,
       ordinal_position: num(r[4]), character_maximum_length: num(r[5]), numeric_precision: num(r[6]),
@@ -151,7 +160,7 @@ async function describeTable(db: Db, schema: string, name: string) {
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`, at))[0];
   const kind = (await db.rows('SELECT table_type::text FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2', at))[0];
   return {
-    schema, name, type: kind?.[0] === 'VIEW' ? 'view' : 'table', columns, constraints, indexes, triggers,
+    schema, name, type: kind?.[0] === 'VIEW' || materialized.length ? 'view' : 'table', columns, constraints, indexes, triggers,
     row_estimate: cls ? Math.max(0, Number(cls[0])) : 0, description: (cls?.[1] as string | null) ?? null,
   };
 }
@@ -163,7 +172,7 @@ async function describeFunction(db: Db, schema: string, name: string) {
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-    WHERE n.nspname = $1 AND p.proname = $2 LIMIT 1`, [schema, name]))[0] as (string | null)[] | undefined;
+    WHERE n.nspname = $1 AND p.proname = $2 AND p.prokind <> 'a' ORDER BY p.oid LIMIT 1`, [schema, name]))[0] as (string | null)[] | undefined;
   return r ? { schema, name: r[0], language: r[1], return_type: r[2], arguments: r[3], body: r[4], volatility: r[5], description: r[6] } : null;
 }
 
@@ -191,20 +200,23 @@ async function getDdl(db: Db, schema: string, name: string, type: string): Promi
   switch (type.toLowerCase()) {
     case 'table': {
       const cols = await db.rows(`
-        SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid)
+        SELECT quote_ident(a.attname), pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid),
+          CASE WHEN i.is_identity = 'YES' THEN i.identity_generation::text END, coalesce(i.is_generated = 'ALWAYS', false),
+          quote_ident(n.nspname) || '.' || quote_ident(c.relname)
         FROM pg_catalog.pg_attribute a
         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        LEFT JOIN information_schema.columns i ON i.table_schema = n.nspname AND i.table_name = c.relname AND i.column_name = a.attname
         WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
         ORDER BY a.attnum`, at);
       if (!cols.length) return '';
       const constraints = await db.rows(`
-        SELECT pg_get_constraintdef(c.oid), c.conname::text
+        SELECT pg_get_constraintdef(c.oid), quote_ident(c.conname)
         FROM pg_catalog.pg_constraint c
         JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
         JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
-        WHERE n.nspname = $1 AND r.relname = $2 ORDER BY c.contype, c.conname`, at);
+        WHERE n.nspname = $1 AND r.relname = $2 AND c.contype <> 'n' ORDER BY c.contype, c.conname`, at);
       const indexes = await db.rows(`
         SELECT pg_get_indexdef(i.indexrelid)
         FROM pg_catalog.pg_index i
@@ -213,21 +225,28 @@ async function getDdl(db: Db, schema: string, name: string, type: string): Promi
         WHERE n.nspname = $1 AND c.relname = $2 AND NOT i.indisprimary
           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint con WHERE con.conindid = i.indexrelid)
         ORDER BY i.indexrelid`, at);
-      const lines = [
-        ...cols.map(([col, dataType, notNull, def]) => `    ${col} ${dataType}${def ? ` DEFAULT ${def}` : ''}${notNull ? ' NOT NULL' : ''}`),
-        ...constraints.map(([def, con]) => `    CONSTRAINT ${con} ${def}`),
-      ];
-      return `CREATE TABLE ${schema}.${name} (\n${lines.join(',\n')}\n);\n${indexes.map(([def]) => `\n${def};\n`).join('')}`;
+      const triggers = await db.rows(`
+        SELECT pg_get_triggerdef(t.oid)
+        FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname = $2 AND NOT t.tgisinternal ORDER BY t.tgname`, at);
+      return tableDdlText(String(cols[0][6]),
+        cols.map(([col, dataType, notNull, def, identity, generated]) => ({
+          name: String(col), type: String(dataType), notNull: !!notNull, def: def as string | null, identity: identity as string | null, generated: !!generated,
+        })),
+        constraints.map(([def, con]) => ({ name: String(con), def: String(def) })), indexes.map(([def]) => String(def)), triggers.map(([def]) => String(def)));
     }
     case 'view': {
       const r = (await db.rows(`SELECT pg_get_viewdef(c.oid, true), c.relkind::text FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('v', 'm')`, at))[0];
-      return r?.[0] ? `CREATE OR REPLACE ${r[1] === 'm' ? 'MATERIALIZED VIEW' : 'VIEW'} ${schema}.${name} AS\n${r[0]};\n` : '';
+      return r?.[0] ? `CREATE ${r[1] === 'm' ? 'MATERIALIZED VIEW' : 'OR REPLACE VIEW'} ${schema}.${name} AS\n${String(r[0]).replace(/;\s*$/, '')};\n` : '';
     }
     case 'function': {
-      const r = (await db.rows(`SELECT pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2 LIMIT 1`, at))[0];
-      return r?.[0] ? `${r[0]};\n` : '';
+      // every version of the name: one per argument list
+      const all = await db.rows(`SELECT pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2 AND p.prokind <> 'a' ORDER BY p.oid`, at);
+      return all.map(r => `${r[0]};\n`).join('\n');
     }
     case 'sequence': {
       const r = (await db.rows(`
@@ -403,8 +422,11 @@ export class BuiltinPgServer {
       case 'compare_schemas': {
         if (!args.second_conn) return { error: "'second_conn' is required — provide the connection string for the target database" };
         const left = schema || 'public';
-        const second = new Db(String(args.second_conn), this.opts.pgOptions);
-        try { return await compareSchemas(db, second, left, String(args.second_schema || left), (args.object_types as string[] | undefined) ?? ['table', 'view', 'function']); }
+        const right = String(args.second_schema || left);
+        // the first database's options name its own schema: with them, every name in the second one reads back as
+        // shop.orders_id_seq instead of orders_id_seq, and equal tables look changed
+        const second = new Db(String(args.second_conn), this.opts.pgOptions?.replace(`search_path=${left},`, () => `search_path=${right},`));
+        try { return await compareSchemas(db, second, left, right, (args.object_types as string[] | undefined) ?? ['table', 'view', 'function']); }
         finally { second.close(); }
       }
       default: return { error: `Unknown tool: ${tool}` };
@@ -429,7 +451,7 @@ export class BuiltinPgServer {
       } else if (type === 'function') {
         const f = await describeFunction(this.db, schema, name);
         if (!f) continue;
-        out.push(`-- FUNCTION: ${schema}.${name}(${f.arguments}) -> ${f.return_type} [${f.language}, ${f.volatility}]${f.description ? `\n-- Comment: ${f.description}` : ''}`);
+        out.push(`-- FUNCTION: ${schema}.${name}(${f.arguments}) -> ${f.return_type ?? 'void'} [${f.language}, ${f.volatility}]${f.description ? `\n-- Comment: ${f.description}` : ''}`);
         functions++;
       } else if (type === 'sequence') {
         const s = await describeSequence(this.db, schema, name);

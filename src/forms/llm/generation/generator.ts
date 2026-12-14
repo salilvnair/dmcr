@@ -6,7 +6,8 @@ import { getResolvedPrompt, getResolvedUserPrompt } from '../../../storage/promp
 import type { CustomLlmClient } from "../../../services/llm/adapters/types";
 import { buildMcpToolsPrompt, executeMcpToolCalls, buildMcpResultsPrompt, type McpScope } from "../../../services/mcp/agent/mcp-agent";
 import { buildAgentPoolPrompt } from "../../../services/agent-pool";
-import { buildLiveSchemaContext, type LiveDb } from "./live-schema-context";
+import { contextText, schemaContextBlocks, type LiveDb } from "./live-schema-context";
+import { isPromptTooLong, type Block } from "./context-budget";
 import { previousDefinitionsFor, createsAsReplace, exactRevertFromPrevious, pinPreviousDefinitions, replacedObjects, sourceLabel, type PreviousDefinition, type LiveDdl } from "./previous-definition";
 import { runSelfCheck, type SelfCheckResult } from "./self-check";
 import { lintDeploySql, type LintFinding } from "../../../services/lint/lock-lint";
@@ -20,7 +21,7 @@ export type DmcrGeneratedChange = {
   revertSql: string;
   metaJson?: string;
   /** Result of running the change for real (rolled back) before it is shown; see self-check.ts */
-  selfCheck?: SelfCheckResult & { rounds: number; fixed?: string[]; repairNote?: string; lint?: LintFinding[]; duplicates?: Duplicate[]; previous?: PreviousNote[] };
+  selfCheck?: SelfCheckResult & { rounds: number; fixed?: string[]; repairNote?: string; lint?: LintFinding[]; duplicates?: Duplicate[]; previous?: PreviousNote[]; /** definitions too big for the prompt (the limit is in Settings > LLM Provider) */ notSent?: { objects: string[]; limit: number; byModel?: boolean } };
 };
 
 export async function loadDmcrContextText(
@@ -89,31 +90,16 @@ async function generationChangesDir(): Promise<string | null> {
   try { const { resolveChangesDir } = await import('../../../storage/changes-dir.js'); return resolveChangesDir() || null; } catch { return null; }
 }
 
-/** The generation environment's database through its DB MCP server (discover_objects + get_ddl), or null. */
-async function generationLiveDb(): Promise<LiveDb | null> {
-  try {
-    const { callDbCapability, dbServerForEnv } = await import('../../../services/mcp/agent/mcp-db-agent.js');
-    const { generationEnv } = await import('../../../services/schema/env-schema.js');
-    const srv = dbServerForEnv(generationEnv());
-    if (!srv) return null;
-    const withTimeout = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 10_000))]);
-    return {
-      label: srv.name || srv.id,
-      async objects(schema) {
-        const r = await withTimeout(callDbCapability('discover_objects', { schema }, srv.id));
-        if (!r.success) return null;
-        const list = (r.data as { objects?: Array<{ name: string; type: string }> })?.objects ?? [];
-        return new Map(list.map(o => [o.name.toLowerCase(), o.type]));
-      },
-      async ddl(schema, name, type) {
-        const r = await withTimeout(callDbCapability('get_ddl', { schema, name, object_type: type }, srv.id));
-        if (!r.success) return '';
-        const d = r.data as { ddl?: string; definition?: string; sql?: string } | string | null;
-        if (typeof d === 'string') { try { const j = JSON.parse(d); return String(j?.ddl ?? d); } catch { return d; } }
-        return d?.ddl || d?.definition || d?.sql || '';
-      },
-    };
-  } catch { return null; }
+/** An environment's database, read through its DB MCP server, else psql (live-objects.ts). */
+async function liveDbOf(env: string): Promise<LiveDb> {
+  const { listLiveObjects, typesUsedBy, tablesUsing, liveDefinitions } = await import('../../../services/schema/live-objects.js');
+  return {
+    label: env,
+    objects: async schemas => (await listLiveObjects(env, schemas)).objects,
+    types: objects => typesUsedBy(env, objects),
+    usersOf: types => tablesUsing(env, types),
+    definitions: objects => liveDefinitions(env, objects),
+  };
 }
 
 /**
@@ -169,38 +155,103 @@ export async function existingAsReplace(sql: string): Promise<string> {
   return createsAsReplace(sql, known.map(p => p.object), s => (env && s.toLowerCase() === env ? '${schema}' : s));
 }
 
+/** Definitions for a prompt: what fits in the limit (Settings > LLM Provider), and the names of what did not. */
+export type SchemaContext = { text: string; omitted: string[]; limit: number; /** the AI model is what limits it, not the setting */ byModel?: boolean; /** the same, in less room */ within(limit: number): SchemaContext };
+
+function fitContext(blocks: Block[], limit: number, clean: (sql: string) => string, byModel = false): SchemaContext {
+  const { text, omitted } = contextText(blocks, limit);
+  return { text: clean(text), omitted, limit, byModel, within: n => fitContext(blocks, n, clean, true) };
+}
+
+const sizeOf = (c: SchemaContext) => `${c.text.length.toLocaleString('en-US')} characters of definitions${c.omitted.length ? ` · too big to include: ${c.omitted.join(', ')}` : ''}`;
+
 /**
- * Real definitions of the objects the request names: live DDL from the DB MCP server (the test
- * environment's server when there are several) plus the repository changes that create or alter them.
+ * Real definitions of the objects the request names: the live database of the test environment, plus the repository
+ * changes that create or alter them. `most`: the room the AI model has, when that is less than the limit in Settings.
  */
-export async function liveSchemaContextFor(userRequest: string, onChunk?: (partial: string) => void): Promise<string> {
+export async function liveSchemaContextFor(userRequest: string, onChunk?: (partial: string) => void, most = Infinity): Promise<SchemaContext> {
+  const { getAiContextLimit } = await import('../../../storage/ai-context-limit.js');
+  const limit = Math.min(getAiContextLimit(), most);
+  let clean = (sql: string) => sql;
   try {
     // names without a schema (or an old ${schema}) are the test environment's schema while looking objects up (zp_st);
     // what the model reads has no schema at all, so it writes plain names
-    const { generationSchema } = await import('../../../services/schema/env-schema.js');
+    const { generationSchema, generationEnv } = await import('../../../services/schema/env-schema.js');
     const { resolvePlaceholders, stripSchema } = await import('../../../services/schema/placeholders.js');
     const envSchema = generationSchema();
-    userRequest = resolvePlaceholders(userRequest, { schema: envSchema });
-    const defaultSchema = /(?:Schema context|Default schema):\s*([A-Za-z_][\w]*)/i.exec(userRequest)?.[1] ?? envSchema ?? 'public';
+    clean = sql => stripSchema(sql, envSchema);
+    const request = resolvePlaceholders(userRequest, { schema: envSchema });
+    const defaultSchema = /(?:Schema context|Default schema):\s*([A-Za-z_][\w]*)/i.exec(request)?.[1] ?? envSchema ?? 'public';
     const changesDir = await generationChangesDir();
-    const live = await generationLiveDb();
+    const live = await liveDbOf(generationEnv());
     onChunk?.('Reading the definitions of the objects you named…');
     const { track } = await import('../../../services/activity.js');
-    const raw = await track('step', 'Reading the objects you named', `${live?.label ?? 'no DB MCP server'} · repository changes`,
-      () => buildLiveSchemaContext(userRequest, defaultSchema, changesDir, live, { schema: envSchema }, knownSchemas(defaultSchema)), v => `${v.length.toLocaleString()} chars of definitions`);
-    let ctx = stripSchema(raw, envSchema);
+    const found = await track('step', 'Reading the objects you named', `${live.label} · repository changes`,
+      () => schemaContextBlocks(request, { defaultSchema, changesDir, live, placeholders: { schema: envSchema }, knownSchemas: knownSchemas(defaultSchema) }),
+      v => (v.readError ? `could not read ${live.label}: ${v.readError}` : sizeOf(fitContext(v.blocks, limit, clean))));
+    let blocks = found.blocks;
     // SQL in the request that replaces a function / procedure / view: its previous definition, which revert.sql restores
-    const prev = (await track('repo', 'Previous definitions', 'newest change in the repository, else the live database', () => lookupPreviousDefinitions(userRequest, true),
+    const prev = (await track('repo', 'Previous definitions', 'newest change in the repository, else the live database', () => lookupPreviousDefinitions(request, true),
       v => { const f = v.filter(p => p.sql); return f.length ? f.map(p => `${p.object.display} from ${sourceLabel(p.source)}`).join(' · ') : 'nothing it replaces'; })).filter(p => p.sql);
     if (prev.length) {
-      ctx += `\n\nPREVIOUS DEFINITIONS (what the objects this change replaces look like now; DMCR writes revert.sql from these word for word, so do not re-type them):\n`
-        + prev.map(p => `-- ${p.object.display} (from ${sourceLabel(p.source)})\n${p.sql}`).join('\n\n');
+      // the live definition is the previous one: once is enough (unless the name has several versions)
+      const again = new Set(prev.filter(p => p.source?.kind === 'live').map(p => p.object.name.toLowerCase()).filter(n => found.live.filter(d => d.name.toLowerCase() === n).length === 1));
+      const repeated = new Set(found.live.filter(d => again.has(d.name.toLowerCase())).map(d => `${d.name} (${d.kind})`));
+      blocks = [...prev.map((p): Block => ({
+        section: 'PREVIOUS DEFINITIONS (what the objects this change replaces look like now; DMCR writes revert.sql from these word for word, so do not re-type them):',
+        text: `-- ${p.object.display} (from ${sourceLabel(p.source)})\n${p.sql}`, label: `${p.object.name} (${p.object.kind})`, rank: -1,
+      })), ...blocks.filter(b => !repeated.has(b.label))];
     }
-    console.log(`[dmcr-gen] object definitions for the prompt: ${ctx.length} chars (live: ${live?.label ?? 'no DB MCP server'}, changes: ${changesDir ?? 'none'})`);
+    const ctx = fitContext(blocks, limit, clean, most < getAiContextLimit());
+    console.log(`[dmcr-gen] object definitions for the prompt: ${sizeOf(ctx)} (limit ${limit}, live: ${live.label}${found.readError ? ` not read: ${found.readError}` : ''}, changes: ${changesDir ?? 'none'})`);
     return ctx;
-  } catch {
-    return '';
+  } catch (e) {
+    console.log(`[dmcr-gen] object definitions not read: ${e instanceof Error ? e.message : String(e)}`);
+    return fitContext([], limit, clean);
   }
+}
+
+/** What a question names, as it is now on each of these environments (the Assistant): read before the AI is asked. */
+export async function questionSchemaContext(question: string, envs: string[]): Promise<SchemaContext> {
+  const { getAiContextLimit } = await import('../../../storage/ai-context-limit.js');
+  const { stripSchema, resolvePlaceholders } = await import('../../../services/schema/placeholders.js');
+  const schemas = cfgEnvSchemas();
+  const blocks: Block[] = [];
+  const { track } = await import('../../../services/activity.js');
+  const seen = new Map<string, Set<string>>();
+  await Promise.all(envs.map(async env => {
+    const schema = schemas[env] ?? 'public';
+    const live = await liveDbOf(env);
+    const r = await track('step', 'Reading the objects you named', env,
+      () => schemaContextBlocks(resolvePlaceholders(question, { schema }), { defaultSchema: schema, changesDir: null, live, knownSchemas: knownSchemas(schema) }),
+      v => (v.readError ? `could not read ${env}: ${v.readError}` : v.live.length ? v.live.map(d => d.name).filter((n, i, a) => a.indexOf(n) === i).slice(0, 8).join(', ') : 'nothing on this database is named'));
+    if (!r.readError) seen.set(env, new Set(r.live.map(d => `${d.name} (${d.kind})`)));
+    for (const b of r.blocks) blocks.push({ ...b, text: stripSchema(b.text, schema), label: envs.length > 1 ? `${b.label} on ${env}` : b.label });
+  }));
+  blocks.sort((a, b) => envs.findIndex(e => a.section.includes(`from ${e};`)) - envs.findIndex(e => b.section.includes(`from ${e};`)));
+  // on one environment and not on the other: the AI has to say so, not guess
+  const anywhere = new Set([...seen.values()].flatMap(s => [...s]));
+  for (const [env, has] of seen) {
+    const missing = [...anywhere].filter(n => !has.has(n));
+    if (missing.length) blocks.push({ section: 'NOT THERE:', text: `${env} has no ${missing.join(', ')}`, label: `what ${env} does not have`, rank: -1 });
+  }
+  return fitContext(blocks, getAiContextLimit(), s => s);
+}
+
+/** Runs `ask` with the definitions; when the model says the prompt is too long, once more with a quarter of them. */
+export async function askWithin<T>(ctx: SchemaContext, ask: (ctx: SchemaContext) => Promise<T>): Promise<{ answer: T; ctx: SchemaContext }> {
+  try { return { answer: await ask(ctx), ctx }; } catch (e) {
+    if (!isPromptTooLong(e) || ctx.text.length < 2000) throw e;
+    const less = ctx.within(Math.floor(ctx.text.length / 4));
+    console.log(`[dmcr-gen] the model cannot take that much: asked again with ${sizeOf(less)}`);
+    return { answer: await ask(less), ctx: less };
+  }
+}
+
+/** Says on the change's card what the AI did not see. */
+function withNotSent(change: DmcrGeneratedChange, ctx: SchemaContext): DmcrGeneratedChange {
+  if (ctx.omitted.length && change.selfCheck) change.selfCheck.notSent = { objects: ctx.omitted, limit: ctx.limit, byModel: ctx.byModel };
+  return change;
 }
 
 /** @deprecated Use getResolvedPrompt('DMCR_RULES') from prompt-library instead. */
@@ -231,20 +282,19 @@ export async function generateDmcrChangeWithCopilot(
   try { mcpToolsPrompt = await buildMcpToolsPrompt(scope); } catch { /* no MCP */ }
 
   const agentPoolPrompt = buildAgentPoolPrompt();
-  dmcrContext += await liveSchemaContextFor(userRequest, onChunk);
-  const vars = { toolList: mcpToolsPrompt, agentPool: agentPoolPrompt, dmcrContext, userRequest };
-  const systemPrompt = getResolvedPrompt('DMCR_RULES', vars);
-  const userPromptText = getResolvedUserPrompt('DMCR_RULES', vars);
+  const promptsFor = (ctx: SchemaContext) => {
+    const vars = { toolList: mcpToolsPrompt, agentPool: agentPoolPrompt, dmcrContext: dmcrContext + ctx.text, userRequest };
+    return { system: getResolvedPrompt('DMCR_RULES', vars), user: getResolvedUserPrompt('DMCR_RULES', vars) };
+  };
+  const messages = (p: { system: string; user: string }) => [vscode.LanguageModelChatMessage.Assistant(p.system), vscode.LanguageModelChatMessage.User(p.user)];
 
-  const baseMessages: vscode.LanguageModelChatMessage[] = [
-    vscode.LanguageModelChatMessage.Assistant(systemPrompt),
-    vscode.LanguageModelChatMessage.User(userPromptText),
-  ];
-
-  // Attempt 1
+  // Attempt 1 (at most half of what the model takes goes to definitions, about 3 characters a token)
   const { trackAi } = await import('../../../services/activity.js');
-  const out1 = await trackAi('writing the change', async tick => concatResponse(
-    await model.sendRequest(baseMessages, { modelOptions: { temperature: 0.2 } }, token), onChunk, d => { onToken?.(d); tick(d); }));
+  const { answer: out1, ctx } = await askWithin(await liveSchemaContextFor(userRequest, onChunk, model.maxInputTokens ? Math.floor(model.maxInputTokens * 1.5) : undefined),
+    c => trackAi('writing the change', async tick => concatResponse(
+      await model.sendRequest(messages(promptsFor(c)), { modelOptions: { temperature: 0.2 } }, token), onChunk, d => { onToken?.(d); tick(d); })));
+  const { system: systemPrompt, user: userPromptText } = promptsFor(ctx);
+  const baseMessages: vscode.LanguageModelChatMessage[] = messages({ system: systemPrompt, user: userPromptText });
 
   // MCP lookups the AI asks for (several rounds if it needs them), then the change
   const asked = mcpToolsPrompt
@@ -297,7 +347,7 @@ export async function generateDmcrChangeWithCopilot(
     );
     return concatResponse(resp3, undefined, onToken);
   };
-  return selfCheckAndRepair(await validateOrCorrect(parsed, regenerate), regenerate, onChunk, opts);
+  return withNotSent(await selfCheckAndRepair(await validateOrCorrect(parsed, regenerate), regenerate, onChunk, opts), ctx);
 }
 
 /**
@@ -319,16 +369,20 @@ export async function generateDmcrChangeWithCustomClient(
   try { mcpToolsPrompt = await buildMcpToolsPrompt(scope); } catch { /* no MCP */ }
 
   const agentPoolPrompt2 = buildAgentPoolPrompt();
-  dmcrContext += await liveSchemaContextFor(userRequest, onChunk);
-  const vars2 = { toolList: mcpToolsPrompt, agentPool: agentPoolPrompt2, dmcrContext, userRequest };
-  const hint = getResolvedPrompt('DMCR_RULES', vars2);
-  const context = getResolvedUserPrompt('DMCR_RULES', vars2);
+  const promptsFor = (c: SchemaContext) => {
+    const vars = { toolList: mcpToolsPrompt, agentPool: agentPoolPrompt2, dmcrContext: dmcrContext + c.text, userRequest };
+    return { hint: getResolvedPrompt('DMCR_RULES', vars), context: getResolvedUserPrompt('DMCR_RULES', vars) };
+  };
 
   // Use streaming if the adapter supports it and a token callback was provided
   const { trackAi } = await import('../../../services/activity.js');
-  const out1 = await trackAi('writing the change', tick => (client.stream && onToken)
-    ? client.stream(hint, context, model, d => { onToken(d); tick(d); }, 0.2)
-    : client.generateText(hint, context, model, 0.2));
+  const { answer: out1, ctx } = await askWithin(await liveSchemaContextFor(userRequest, onChunk), c => {
+    const p = promptsFor(c);
+    return trackAi('writing the change', tick => (client.stream && onToken)
+      ? client.stream(p.hint, p.context, model, d => { onToken(d); tick(d); }, 0.2)
+      : client.generateText(p.hint, p.context, model, 0.2));
+  });
+  const { hint, context } = promptsFor(ctx);
   onChunk?.(out1);
 
   // MCP lookups the AI asks for (several rounds if it needs them), then the change
@@ -358,7 +412,7 @@ export async function generateDmcrChangeWithCustomClient(
 
   parsed.verifySql = ensureVerifyHasDmcrGuard(parsed.verifySql, parsed.deploySql);
   const regenerate = (fixText: string) => trackAi('fixing what PostgreSQL rejected', () => client.generateText(hint, `${contextSoFar}\n\n${fixText}`, model, 0));
-  return selfCheckAndRepair(await validateOrCorrect(parsed, regenerate), regenerate, onChunk, opts);
+  return withNotSent(await selfCheckAndRepair(await validateOrCorrect(parsed, regenerate), regenerate, onChunk, opts), ctx);
 }
 
 /** changeName with the danger_ prefix exactly when deploy.sql has a danger pattern (R__ names are left alone). */

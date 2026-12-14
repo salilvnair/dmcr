@@ -13,13 +13,35 @@ const PATTERNS = [
 ];
 
 export function tablesInSql(sql: string): string[] {
-  const text = sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ');
+  return namesIn(sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' '), PATTERNS);
+}
+
+function namesIn(text: string, patterns: RegExp[]): string[] {
   const found: { at: number; name: string }[] = [];
-  for (const re of PATTERNS) {
+  for (const re of patterns) {
     re.lastIndex = 0;
-    for (let m = re.exec(text); m; m = re.exec(text)) found.push({ at: m.index, name: m[1].replace(/\s+/g, '').replace(/"/g, '') });
+    for (let m = re.exec(text); m; m = re.exec(text)) found.push({ at: m.index, name: m[1].replace(/\s*\.\s*/, '.').replace(/"/g, '') });
   }
   return [...new Set(found.sort((a, b) => a.at - b.at).map(f => f.name))];
+}
+
+const DATA_PATTERNS = [
+  ...PATTERNS,
+  new RegExp(String.raw`\bINSERT\s+INTO\s+` + QNAME, 'gi'),
+  new RegExp(String.raw`\bDELETE\s+FROM\s+(?:ONLY\s+)?` + QNAME, 'gi'),
+  new RegExp(String.raw`\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?` + QNAME, 'gi'),
+  // at the start of a statement or a CTE: not FOR UPDATE, ON CONFLICT DO UPDATE, BEFORE UPDATE ON
+  new RegExp(String.raw`(?:^|[;(])\s*UPDATE\s+(?:ONLY\s+)?` + QNAME, 'gi'),
+];
+
+/**
+ * The tables any statement of `sql` changes, its rows too (INSERT, UPDATE, DELETE, TRUNCATE): the forms show what they
+ * look like now. ${schema} in front of a name is dropped; a function's body and quoted text are not looked at.
+ */
+export function tablesChangedBy(sql: string): string[] {
+  const text = sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1/g, "''").replace(/'(?:[^']|'')*'/g, "''").replace(/\$\{schema\}\./g, '');
+  return namesIn(text, DATA_PATTERNS);
 }
 
 /** The bare table name (no schema), as pg_class.relname stores it. */

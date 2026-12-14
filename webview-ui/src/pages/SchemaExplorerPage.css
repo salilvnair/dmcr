@@ -367,3 +367,7 @@
 [data-theme='light'] .schema-ctx-menu__item:hover {
   background: color-mix(in srgb, var(--dm-c-6366f1) 8%, transparent);
 }
+
+/* View DDL, on the row under the mouse */
+.schema-node__ddl { display: inline-flex; flex-shrink: 0; opacity: 0.45; }
+.schema-node:hover .schema-node__ddl, .schema-node__ddl:focus-within { opacity: 1; }

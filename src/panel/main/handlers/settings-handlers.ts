@@ -72,6 +72,15 @@ export async function handleSettingsMessage(ctx: HandlerContext, msg: Message): 
       return true;
     }
 
+    /* ── Settings › LLM Provider: characters of object definitions sent with one request ── */
+    case "getAiContextLimit":
+    case "saveAiContextLimit": {
+      const { AI_CONTEXT_LIMIT, getAiContextLimit, saveAiContextLimit } = await import('../../../storage/ai-context-limit.js');
+      const limit = msg.type === 'saveAiContextLimit' ? saveAiContextLimit((msg.payload as { limit?: unknown } | undefined)?.limit) : getAiContextLimit();
+      webview.postMessage({ type: 'aiContextLimit', payload: { limit, ...AI_CONTEXT_LIMIT, saved: msg.type === 'saveAiContextLimit' } });
+      return true;
+    }
+
     case "saveTheme": {
       const { theme: newTheme } = msg.payload as { theme: string };
       await ctx.extensionContext?.globalState.update('dmcr.theme', newTheme);

@@ -125,18 +125,20 @@ export async function discoverToolsFromServer(srv: { id: string; name: string })
  * Call a tool on an MCP server by tool name.
  * Automatically finds which server provides the tool.
  * Audits tool call + result/error to ce_audit (MCP_TOOL_CALL / MCP_TOOL_RESULT / MCP_TOOL_ERROR).
+ * quiet: DMCR's own lookup inside a step that already says what it reads: no step of its own.
  */
 export async function callMcpTool(
   toolName: string,
   args: Record<string, unknown>,
   serverId?: string,
   conversationId?: string,
+  opts: { quiet?: boolean } = {},
 ): Promise<McpToolResult> {
   // a step on the progress screen: the tool, its server and what it is asked about (never a connection string)
   const { activityStart } = await import('../../activity.js');
   const srvName = serverId ? (listServers().find(s => s.id === serverId)?.name ?? serverId) : '';
   const about = Object.values(args).filter((v): v is string => typeof v === 'string' && !v.startsWith('@conn:') && !v.includes('://')).slice(0, 2).join(' · ').slice(0, 80);
-  const h = activityStart('mcp', `MCP · ${toolName}`, [srvName, about].filter(Boolean).join(' · ') || undefined);
+  const h = opts.quiet ? { end: () => {} } : activityStart('mcp', `MCP · ${toolName}`, [srvName, about].filter(Boolean).join(' · ') || undefined);
   try {
     const r = await callMcpToolInner(toolName, args, serverId, conversationId);
     // a server that answers `{ error }` (no connection, bad password, …) failed too, not just a thrown call

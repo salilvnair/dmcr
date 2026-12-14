@@ -16,6 +16,7 @@ import { dmcrErrorRendererProvider } from '../chat-renderers/DmcrErrorRenderer';
 import { defaultDmcrRendererProvider } from '../chat-renderers/DefaultConversationalDMCRRenderer';
 import { dmcrHelpRendererProvider } from '../chat-renderers/DmcrHelpRenderer';
 import { dmcrMetadataFormRendererProvider } from '../chat-renderers/DmcrMetadataFormRenderer';
+import DdlModal, { type DdlTarget } from '../components/DdlModal';
 import { dmcrSchemaServerPickerRenderer } from '../chat-renderers/DmcrSchemaServerPickerRenderer';
 import { getVsCodeApi } from '../vscode';
 import { matchGreeting } from '../utils/greetingMatcher';
@@ -366,6 +367,8 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
 
   // Schema Explorer state — lazy tree (DBeaver-style), multi-server
   const [schemaExplorerOpen, setSchemaExplorerOpen] = useState(false);
+  const [ddlTarget, setDdlTarget] = useState<DdlTarget | null>(null);
+  const [explorerErrors, setExplorerErrors] = useState<Record<string, string>>({});   // why a schema or table could not be read
   // Server list (top level)
   const [serverList, setServerList] = useState<Array<{ id: string; name: string }>>([]);
   const [serversLoading, setServersLoading] = useState(false);
@@ -476,6 +479,7 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
         if (objects && !err) {
           setObjectsByKey(prev => ({ ...prev, [key]: objects }));
         }
+        setExplorerErrors(prev => ({ ...prev, [key]: objects && !err ? '' : err || 'no answer' }));
       }
       if (msg?.type === 'mcpTableDesc') {
         const { schema, table, serverId: tSid, columns, error: err } = msg.payload as { schema: string; table: string; serverId?: string; columns: Array<{ name: string; type: string; nullable?: boolean; default_value?: string }> | null; error?: string };
@@ -484,6 +488,7 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
         if (columns && !err) {
           setColumnsByKey(prev => ({ ...prev, [key]: columns }));
         }
+        setExplorerErrors(prev => ({ ...prev, [key]: columns && !err ? '' : err || 'no answer' }));
       }
     };
     window.addEventListener('message', handler);
@@ -655,6 +660,7 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
         />
       </div>
 
+      <DdlModal target={ddlTarget} onClose={() => setDdlTarget(null)} />
       {/* Schema Explorer flyout — lazy DBeaver-style tree (only if database MCP configured) */}
       {hasDbMcp && schemaExplorerOpen && (
         <div className="dmcr-schema-explorer">
@@ -733,6 +739,7 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
                                       <div className="prompt-lib-loading-spinner" style={{ width: 12, height: 12 }} /> Loading…
                                     </div>
                                   )}
+                                  {!!explorerErrors[sKey] && !loadingObj && <div className="dmcr-schema-explorer__error" style={{ fontSize: 11, padding: '4px 8px' }}>Could not read it: {explorerErrors[sKey]}</div>}
                                   {objects && (
                                     <>
                                       {/* Tables group */}
@@ -756,6 +763,7 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
                                                     <svg className={`dmcr-schema-explorer__chevron${tOpen ? '' : ' collapsed'}`} width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                                                     <span className="dmcr-schema-explorer__obj-icon" style={{ color: 'var(--dm-c-6366f1)' }}>T</span>
                                                     {t}
+                                                    <span className="dmcr-schema-explorer__ddl" onClick={e => e.stopPropagation()}><IconButtonView size="sm" variant="ghost" icon={<EyeIcon size={12} />} title="View DDL" onClick={() => setDdlTarget({ serverId: srv.id, schema, name: t, nodeType: 'table' })} /></span>
                                                   </div>
                                                   {tOpen && (
                                                     <div style={{ paddingLeft: 24 }}>
@@ -771,6 +779,7 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
                                                           <span style={{ color: 'var(--dm-c-64748b)', marginLeft: 2 }}>{c.type}{c.nullable === false ? ' NOT NULL' : ''}</span>
                                                         </div>
                                                       ))}
+                                                      {!!explorerErrors[tKey] && !loadingCols && <div className="dmcr-schema-explorer__error" style={{ fontSize: 10, padding: '2px 8px' }}>Could not read it: {explorerErrors[tKey]}</div>}
                                                       {cols && cols.length === 0 && <div style={{ fontSize: 10, color: 'var(--dm-c-64748b)', padding: '2px 8px' }}>No columns</div>}
                                                     </div>
                                                   )}
@@ -791,9 +800,10 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
                                               <span className="dmcr-schema-explorer__group-label" style={{ padding: 0 }}>Views ({objects.views.length})</span>
                                             </button>
                                             {gOpen && objects.views.map(v => (
-                                              <div key={v} className="dmcr-schema-explorer__obj">
+                                              <div key={v} className="dmcr-schema-explorer__obj" onClick={() => setDdlTarget({ serverId: srv.id, schema, name: v, nodeType: 'view' })}>
                                                 <span className="dmcr-schema-explorer__obj-icon" style={{ color: 'var(--dm-c-22c55e)' }}>V</span>
                                                 {v}
+                                                <span className="dmcr-schema-explorer__ddl" onClick={e => e.stopPropagation()}><IconButtonView size="sm" variant="ghost" icon={<EyeIcon size={12} />} title="View DDL" onClick={() => setDdlTarget({ serverId: srv.id, schema, name: v, nodeType: 'view' })} /></span>
                                               </div>
                                             ))}
                                           </div>
@@ -810,9 +820,10 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
                                               <span className="dmcr-schema-explorer__group-label" style={{ padding: 0 }}>Functions ({objects.functions.length})</span>
                                             </button>
                                             {gOpen && objects.functions.map(f => (
-                                              <div key={f} className="dmcr-schema-explorer__obj">
+                                              <div key={f} className="dmcr-schema-explorer__obj" onClick={() => setDdlTarget({ serverId: srv.id, schema, name: f, nodeType: 'function' })}>
                                                 <span className="dmcr-schema-explorer__obj-icon" style={{ color: 'var(--dm-c-f59e0b)' }}>ƒ</span>
                                                 {f}
+                                                <span className="dmcr-schema-explorer__ddl" onClick={e => e.stopPropagation()}><IconButtonView size="sm" variant="ghost" icon={<EyeIcon size={12} />} title="View DDL" onClick={() => setDdlTarget({ serverId: srv.id, schema, name: f, nodeType: 'function' })} /></span>
                                               </div>
                                             ))}
                                           </div>
@@ -829,9 +840,10 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
                                               <span className="dmcr-schema-explorer__group-label" style={{ padding: 0 }}>Sequences ({objects.sequences.length})</span>
                                             </button>
                                             {gOpen && objects.sequences.map(s => (
-                                              <div key={s} className="dmcr-schema-explorer__obj">
+                                              <div key={s} className="dmcr-schema-explorer__obj" onClick={() => setDdlTarget({ serverId: srv.id, schema, name: s, nodeType: 'sequence' })}>
                                                 <span className="dmcr-schema-explorer__obj-icon" style={{ color: 'var(--dm-c-06b6d4)' }}>S</span>
                                                 {s}
+                                                <span className="dmcr-schema-explorer__ddl" onClick={e => e.stopPropagation()}><IconButtonView size="sm" variant="ghost" icon={<EyeIcon size={12} />} title="View DDL" onClick={() => setDdlTarget({ serverId: srv.id, schema, name: s, nodeType: 'sequence' })} /></span>
                                               </div>
                                             ))}
                                           </div>

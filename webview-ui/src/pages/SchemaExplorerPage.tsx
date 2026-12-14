@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Tree, NodeRendererProps } from 'react-arborist';
-import { ButtonView, CameraIcon, CheckCircleIcon, CopyIcon, DownloadIcon, FileTextIcon, IconButtonView, ImportVariantIcon, ModalView, MarkdownView, RefreshIcon, SearchIcon, SparkleIcon, WrenchToolIcon, XCircleIcon } from '@salilvnair/dui';
+import { ButtonView, CameraIcon, CheckCircleIcon, CopyIcon, DownloadIcon, EyeIcon, FileTextIcon, IconButtonView, ImportVariantIcon, ModalView, MarkdownView, RefreshIcon, SearchIcon, SparkleIcon, WrenchToolIcon, XCircleIcon } from '@salilvnair/dui';
 import { getVsCodeApi } from '../vscode';
 import { useAiFeatures } from '../utils/aiFeatures';
+import DdlModal, { type DdlTarget } from '../components/DdlModal';
 import TableSnapshotModal, { type SnapshotTarget } from './TableSnapshotModal';
 import './SchemaExplorerPage.css';
 
@@ -43,6 +44,8 @@ export default function SchemaExplorerPage() {
   const [filter, setFilter] = useState('');
   const [ctxMenu, setCtxMenu] = useState<ContextMenu | null>(null);
   const [snapshotTarget, setSnapshotTarget] = useState<SnapshotTarget | null>(null);
+  const [ddlTarget, setDdlTarget] = useState<DdlTarget | null>(null);
+  const viewDdl = useCallback((node: TreeNode) => setDdlTarget({ serverId: extractServerIdFromNodeId(node.id), schema: extractSchemaFromId(node.id) ?? 'public', name: node.name, nodeType: node.nodeType }), []);
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerHeight, setContainerHeight] = useState(500);
   // D18.3 — AI Schema Documenter
@@ -161,11 +164,10 @@ export default function SchemaExplorerPage() {
           objects: { tables: string[]; views: string[]; functions: string[]; sequences: string[] } | null;
           error?: string;
         };
-        if (err || !objects) return;
-
         setTreeData(prev => deepUpdateNode(prev, (node) => {
           // Match schema node: must match schema name AND belong to correct server (if objSid provided)
-          if (node.nodeType === 'schema' && node.name === schema && (!objSid || node.id.includes(`server:${objSid}`))) {
+          if (node.nodeType === 'schema' && node.name === schema && (!objSid || extractServerIdFromNodeId(node.id) === objSid)) {
+            if (err || !objects) { loadedRef.current.delete(node.id); return { ...node, children: [notRead(node.id, err)] }; }
             const groups: TreeNode[] = [];
             if (objects.tables.length > 0) {
               groups.push({
@@ -227,16 +229,16 @@ export default function SchemaExplorerPage() {
 
       // Table description response
       if (msg?.type === 'mcpTableDesc') {
-        const { schema, table, columns, error: err } = msg.payload as {
+        const { schema, table, serverId: descSid, columns, error: err } = msg.payload as {
           schema: string;
           table: string;
+          serverId?: string;
           columns: Array<{ name: string; type: string; nullable?: boolean; default_value?: string }> | null;
           error?: string;
         };
-        if (err || !columns) return;
-
         setTreeData(prev => deepUpdateNode(prev, (node) => {
-          if (node.nodeType === 'table' && node.name === table && node.id.includes(schema)) {
+          if (node.nodeType === 'table' && node.name === table && extractSchemaFromId(node.id) === schema && (!descSid || extractServerIdFromNodeId(node.id) === descSid)) {
+            if (err || !columns) { loadedRef.current.delete(node.id); return { ...node, children: [notRead(node.id, err)] }; }
             return {
               ...node,
               children: columns.map(c => ({
@@ -373,11 +375,10 @@ export default function SchemaExplorerPage() {
   const openInsertForm = useCallback(() => {
     if (ctxMenu) {
       const schema = extractSchemaFromId(ctxMenu.node.id);
-      const colNodes = (ctxMenu.node.children ?? []).filter(c => c.nodeType === 'column');
-      const columns = colNodes.length > 0 ? colNodes.map(c => ({ name: c.name, type: c.meta?.type ?? 'text' })) : undefined;
+      // the form reads the table's columns and current definition itself
       getVsCodeApi().postMessage({
         type: 'openFormWithPrefill',
-        payload: { form: 'insert', table: ctxMenu.node.name, schema, ...(columns ? { columns } : {}) },
+        payload: { form: 'insert', table: ctxMenu.node.name, schema },
       });
       setCtxMenu(null);
     }
@@ -386,11 +387,10 @@ export default function SchemaExplorerPage() {
   const openDdlForm = useCallback(() => {
     if (ctxMenu) {
       const schema = extractSchemaFromId(ctxMenu.node.id);
-      const colNodes = (ctxMenu.node.children ?? []).filter(c => c.nodeType === 'column');
-      const columns = colNodes.length > 0 ? colNodes.map(c => ({ name: c.name, type: c.meta?.type ?? 'text' })) : undefined;
+      // the form reads the table's columns and current definition itself
       getVsCodeApi().postMessage({
         type: 'openFormWithPrefill',
-        payload: { form: 'ddl', table: ctxMenu.node.name, schema, ...(columns ? { columns } : {}) },
+        payload: { form: 'ddl', table: ctxMenu.node.name, schema },
       });
       setCtxMenu(null);
     }
@@ -456,7 +456,7 @@ export default function SchemaExplorerPage() {
             idAccessor="id"
             childrenAccessor={(d) => d.children ?? null}
           >
-            {(props) => <NodeRow {...props} onContextMenu={handleContextMenu} />}
+            {(props) => <NodeRow {...props} onContextMenu={handleContextMenu} onViewDdl={viewDdl} />}
           </Tree>
         )}
       </div>
@@ -466,7 +466,10 @@ export default function SchemaExplorerPage() {
         <div className="schema-ctx-menu" style={{ top: ctxMenu.y, left: ctxMenu.x }} onClick={closeCtxMenu}>
           <button className="schema-ctx-menu__item" onClick={copyName}><CopyIcon size={13} style={CTX_ICON_STYLE} />Copy Name</button>
           {['table', 'view', 'function', 'sequence'].includes(ctxMenu.node.nodeType) && (
-            <button className="schema-ctx-menu__item" onClick={copyDefinition}><FileTextIcon size={13} style={CTX_ICON_STYLE} />Copy DDL</button>
+            <>
+              <button className="schema-ctx-menu__item" onClick={() => viewDdl(ctxMenu.node)}><EyeIcon size={13} style={CTX_ICON_STYLE} />View DDL</button>
+              <button className="schema-ctx-menu__item" onClick={copyDefinition}><FileTextIcon size={13} style={CTX_ICON_STYLE} />Copy DDL</button>
+            </>
           )}
           {ctxMenu.node.nodeType === 'schema' && (
             <>
@@ -501,6 +504,7 @@ export default function SchemaExplorerPage() {
         </div>
       )}
 
+      <DdlModal target={ddlTarget} onClose={() => setDdlTarget(null)} />
       <TableSnapshotModal target={snapshotTarget} onClose={() => setSnapshotTarget(null)} />
 
       {/* Dead Column Detector popup */}
@@ -550,8 +554,10 @@ export default function SchemaExplorerPage() {
 
 // ─── Custom Node Renderer ────────────────────────────────────────────────────
 
-function NodeRow({ node, style, dragHandle, onContextMenu }: NodeRendererProps<TreeNode> & { onContextMenu: (e: React.MouseEvent, node: TreeNode) => void }) {
+function NodeRow({ node, style, dragHandle, onContextMenu, onViewDdl }: NodeRendererProps<TreeNode> & { onContextMenu: (e: React.MouseEvent, node: TreeNode) => void; onViewDdl: (node: TreeNode) => void }) {
   const data = node.data;
+  // nothing to open under a view, function or sequence: a click shows its definition
+  const isLeaf = ['view', 'function', 'sequence'].includes(data.nodeType);
   const indent = node.level * 18;
 
   return (
@@ -559,7 +565,7 @@ function NodeRow({ node, style, dragHandle, onContextMenu }: NodeRendererProps<T
       ref={dragHandle}
       style={{ ...style, paddingLeft: indent }}
       className={`schema-node schema-node--${data.nodeType}${node.isSelected ? ' is-selected' : ''}`}
-      onClick={() => node.toggle()}
+      onClick={() => (isLeaf ? onViewDdl(data) : node.toggle())}
       onContextMenu={(e) => onContextMenu(e, data)}
     >
       {/* Expand/collapse chevron (only for expandable nodes — not leaf items) */}
@@ -585,6 +591,12 @@ function NodeRow({ node, style, dragHandle, onContextMenu }: NodeRendererProps<T
         <span className="schema-node__meta">
           <span className="schema-node__type">{data.meta.type}</span>
           {data.meta.nullable && <span className="schema-node__nullable">{data.meta.nullable}</span>}
+        </span>
+      )}
+
+      {(isLeaf || data.nodeType === 'table') && (
+        <span className="schema-node__ddl" onClick={e => e.stopPropagation()}>
+          <IconButtonView size="sm" variant="ghost" icon={<EyeIcon size={13} />} tooltip="View DDL" title="View DDL" onClick={() => onViewDdl(data)} />
         </span>
       )}
 
@@ -631,6 +643,11 @@ function getNodeIcon(type: NodeType): React.ReactNode {
     case 'column':
       return <span className="schema-node__dot">●</span>;
   }
+}
+
+/** What could not be read, in place of the rows; opening the node again tries again. */
+function notRead(parentId: string, why?: string): TreeNode {
+  return { id: `col:${parentId}:not-read`, name: `Could not read it: ${why || 'no answer'}`, nodeType: 'column' };
 }
 
 function findNode(nodes: TreeNode[], id: string): TreeNode | null {

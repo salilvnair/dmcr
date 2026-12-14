@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { postMsg } from '../vscode';
 import ChangeCard, { type ChangeData } from '../components/ChangeCard';
 import ProgressScreen from '../components/ProgressScreen';
@@ -9,6 +9,8 @@ import { FieldHint } from '../components/FieldHint';
 import { ButtonView, CheckboxView, CloseIcon, DatabaseTableIcon, HistoryClockIcon, InfoCircleIcon, BulkEditIcon, SelectInputView, SandClockIcon, TagIcon, WandIcon, WarningTriangleIcon } from '@salilvnair/dui';
 import './FreeformPage.css';
 
+import { CurrentTables, useCurrentTables } from '../components/CurrentTables';
+import { tablesChangedBy } from '../../../src/services/schema/sql-tables';
 import type { FormSnapshot } from '../types';
 
 type Screen = 'form' | 'progress' | 'result';
@@ -74,6 +76,8 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
   const [streamChunk, setStreamChunk] = useState('');
   const [changeData, setChangeData] = useState<ChangeData | null>(null);
   const [genError, setGenError] = useState<GenError | null>(null);
+  // the tables this SQL alters, inserts into, updates or deletes from, as they are now
+  const currentTables = useCurrentTables(useMemo(() => tablesChangedBy(sql), [sql]));
   const replaces = REPLACES_RX.test(sql) && !isRepeatable && (!!prevFound || prevEdited);
 
   /* Report key field changes to parent for snapshot persistence */
@@ -303,6 +307,7 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
           placeholder={'-- Paste your SQL here (DDL/DML/function)\n-- ALTER TABLE, CREATE FUNCTION, INSERT INTO, etc.'}
         />
         <LintChip info={currentLint} />
+        <CurrentTables state={currentTables} />
 
         {/* Previous version: only when the SQL replaces a function / procedure / view. DMCR finds it itself
             (newest change in the repository, else the live test database); Override is for the rare case

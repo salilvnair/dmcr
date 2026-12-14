@@ -10,6 +10,7 @@ import { nextColumnName } from '../utils/columnName';
 import { ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, TrashIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
 import type { FormSnapshot } from '../types';
 import EditExisting from '../components/EditExisting';
+import { CurrentTables, TableNameInput, findTable, useCurrentTables, type TableColumn } from '../components/CurrentTables';
 import './InsertPage.css';
 
 /* ── Types ─────────────────────────────────────────────────────── */
@@ -19,6 +20,7 @@ type ColumnSpec = { name: string; type: ColType; customType: string };
 
 function pgTypeToColType(raw: string): ColType {
   const t = raw.toLowerCase().trim();
+  if (t.endsWith('[]')) return 'custom';
   if (t.includes('timestamptz') || t === 'timestamp with time zone') return 'timestamptz';
   if (t.startsWith('timestamp')) return 'timestamp';
   if (t.startsWith('date')) return 'date';
@@ -32,6 +34,14 @@ function pgTypeToColType(raw: string): ColType {
   if (t === 'boolean' || t === 'bool') return 'boolean';
   return 'custom';
 }
+/** A column as this form holds it, from its name and PostgreSQL type */
+function toSpec(name: string, raw: string): ColumnSpec {
+  const type = pgTypeToColType(raw);
+  return { name, type, customType: type === 'varchar' ? raw.replace(/^character varying/i, 'varchar') : type === 'custom' ? raw : '' };
+}
+/** The columns to fill in: the ones the database does not fill itself */
+const ownColumns = (cols: TableColumn[]) => cols.filter(c => !c.filled).map(c => toSpec(c.name, c.type));
+const sameSpecs = (a: ColumnSpec[], b: ColumnSpec[]) => JSON.stringify(a) === JSON.stringify(b);
 type RowData = Record<string, string | number | boolean | null>;
 
 type Props = { visible: boolean; form: string; availableSchemas?: string[]; existingChanges?: string[]; initialState?: FormSnapshot['insert']; onStateChange?: (p: FormSnapshot['insert']) => void };
@@ -76,10 +86,7 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
   const [tableName, setTableName] = useState(initialState?.tableName || '');
   const [columns, setColumns] = useState<ColumnSpec[]>(() => {
     if (initialState?.columns?.length) {
-      return initialState.columns.map(c => {
-        const t = pgTypeToColType(c.type);
-        return { name: c.name, type: t, customType: t === 'custom' ? c.type : '' };
-      });
+      return initialState.columns.map(c => toSpec(c.name, c.type));
     }
     // an empty form starts with one blank column (Load example fills in a sample)
     return [{ name: '', type: 'text', customType: '' }];
@@ -107,10 +114,7 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
 
   useEffect(() => {
     if (!initialState?.columns?.length) return;
-    setColumns(initialState.columns.map(c => {
-      const t = pgTypeToColType(c.type);
-      return { name: c.name, type: t, customType: t === 'custom' ? c.type : '' };
-    }));
+    setColumns(initialState.columns.map(c => toSpec(c.name, c.type)));
   }, [initialState?.columns]);
 
   /* Report key field changes to parent for snapshot persistence */
@@ -120,6 +124,26 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+
+  // ── The table as it is now: its columns fill the form, unless you already filled it yourself ──
+  const currentTables = useCurrentTables(action === 'insert' ? [tableName] : []);
+  const now = findTable(currentTables, tableName);
+  const loadedRef = useRef<ColumnSpec[]>([]);   // the columns last loaded from a table
+  const useColumnsOf = useCallback((cols: TableColumn[]) => {
+    const own = ownColumns(cols);
+    const next = own.length ? own : cols.map(c => toSpec(c.name, c.type));
+    loadedRef.current = next;
+    setColumns(next); setRows([{}]); setStatus(null);
+  }, []);
+  useEffect(() => {
+    if (!now) return;
+    const untouched = columns.every(c => !c.name.trim()) || sameSpecs(columns, loadedRef.current);
+    const noData = rows.every(r => Object.values(r).every(v => v === null || v === undefined || v === ''));
+    if (untouched && noData) useColumnsOf(now.columns);
+  }, [now]);
+  const bare = (n: string) => n.trim().replace(/"/g, '').toLowerCase();
+  const leftOut = now ? now.columns.filter(c => !columns.some(x => bare(x.name) === bare(c.name))) : [];
+  const unknown = now ? columns.filter(x => x.name.trim() && !now.columns.some(c => bare(c.name) === bare(x.name))) : [];
 
   // ── Message listener ─────────────────────────────────────────
   useEffect(() => {
@@ -351,10 +375,10 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
       <div className="ins-card">
         <div className="ins-section-title">Target Table <FieldHint text="The table to seed, without a schema: DMCR runs it in each environment's schema (DMCR Config)." example="users, disconnect_requests" /></div>
         <div className="ins-target-row">
-          <input className="ins-input" value={tableName} onChange={e => setTableName(e.target.value)}
-            placeholder="table" />
+          <TableNameInput value={tableName} onChange={setTableName} />
           <ButtonView variant="secondary" iconLeft={<TemplateIcon />} label="Load example" onClick={loadExample} />
         </div>
+        <CurrentTables state={now ? { ...currentTables, tables: [now] } : currentTables} />
       </div>
 
       {/* Columns */}
@@ -394,6 +418,13 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
         <div className="ins-top-actions">
           <ButtonView variant="secondary" iconLeft={<PlusIcon />} label="Add column" onClick={() => addColumn()} />
         </div>
+        {unknown.length > 0 && <div className="ins-field-warn"><WarningTriangleIcon style={{ verticalAlign: '-2px', marginRight: 4 }} />Not in {now!.name}: {unknown.map(c => c.name.trim()).join(', ')} <ButtonView size="sm" variant="ghost" label={`Use the columns of ${now!.name}`} onClick={() => useColumnsOf(now!.columns)} /></div>}
+        {leftOut.length > 0 && (
+          <div className="ctb-left">
+            <span>Not filled in here (the database uses its default, or NULL). Add one:</span>
+            {leftOut.map(c => <ButtonView key={c.name} size="sm" variant="secondary" iconLeft={<PlusIcon size={11} />} label={c.name} title={`${c.type}${c.def ? `, default ${c.def}` : ''}`} onClick={() => addColumn(toSpec(c.name, c.type))} />)}
+          </div>
+        )}
       </div>
 
       {/* Rows */}

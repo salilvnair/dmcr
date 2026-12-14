@@ -239,6 +239,7 @@ export async function callDbCapability(
   capability: DbCapability,
   args: Record<string, unknown>,
   serverId?: string,
+  opts: { quiet?: boolean } = {},
 ): Promise<McpToolResult> {
   const caps = await resolveDbCapabilities(serverId);
   const resolved = caps.get(capability);
@@ -249,7 +250,7 @@ export async function callDbCapability(
       error: `No MCP tool found for DB capability "${capability}". Available tools don't match the expected pattern.`,
     };
   }
-  return callMcpTool(resolved.toolName, args, resolved.serverId);
+  return callMcpTool(resolved.toolName, args, resolved.serverId, undefined, opts);
 }
 
 /** Backward-compat alias */

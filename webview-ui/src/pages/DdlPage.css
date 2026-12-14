@@ -119,6 +119,7 @@
   background: color-mix(in srgb, var(--dm-c-6366f1) 3%, transparent); padding: 12px 14px; margin: 10px 0;
 }
 .ddl-field-warn { font-size: 11.5px; color: var(--dm-c-fbbf24); margin-top: 5px; }
+.ddl-field-warn svg { display: inline-block; }
 
 
 

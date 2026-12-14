@@ -343,7 +343,13 @@ does: block the deploy (the default), warn and continue, or do not check.
 ## Schema Explorer, Schema Diff, Data Diff
 
 **Schema Explorer** is a sidebar tree of schemas, tables, functions and the
-rest, read through a database MCP server. It appears once one is set up.
+rest, read through a database MCP server. It appears once one is set up. The eye
+next to an object shows its current definition.
+
+DDL, DML and Freeform show the table you are changing as it is now on test, and
+DML fills in its columns. The AI gets the same: the current definition of every
+table, function, type or other object you name, with the enum values. How much it
+gets with one request is set in **Settings → LLM Provider**.
 
 **Schema Diff** compares two schemas and writes change SQL for every structural
 difference.

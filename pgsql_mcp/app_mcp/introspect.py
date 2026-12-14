@@ -113,8 +113,10 @@ class PgIntrospector:
       - Pool config: min=1, max=3, idle=60s, lifetime=10min, health-check on borrow
     """
 
-    def __init__(self, conninfo: str):
+    def __init__(self, conninfo: str, search_path: str | None = None):
         self._conninfo = conninfo
+        # for a second database: PGOPTIONS names the first one's schema
+        self._search_path = search_path
         self._pool: ConnectionPool | None = None
 
     def connect(self) -> None:
@@ -136,10 +138,11 @@ class PgIntrospector:
         )
         log.info("Connection pool opened: min=1 max=3 idle=60s lifetime=600s")
 
-    @staticmethod
-    def _configure_conn(conn: psycopg.Connection) -> None:
+    def _configure_conn(self, conn: psycopg.Connection) -> None:
         """Applied to every new connection (like HikariCP connectionInitSql)."""
         conn.autocommit = True
+        if self._search_path:
+            conn.execute("SELECT set_config('search_path', %s, false)", (self._search_path,))
         conn.execute("SET default_transaction_read_only = ON")
 
     def close(self) -> None:
@@ -183,10 +186,20 @@ class PgIntrospector:
                 obj_type = "view" if ttype == "VIEW" else "table"
                 objects.append(SchemaObject(schema=schema, name=name, type=obj_type))
 
-            # Functions
+            # Materialized views (information_schema does not know them)
+            rows = conn.execute(
+                "SELECT c.relname FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = %s AND c.relkind = 'm' ORDER BY c.relname",
+                (schema,),
+            ).fetchall()
+            for (name,) in rows:
+                objects.append(SchemaObject(schema=schema, name=name, type="view"))
+
+            # Functions and procedures
             rows = conn.execute(
                 "SELECT routine_name FROM information_schema.routines "
-                "WHERE routine_schema = %s AND routine_type = 'FUNCTION' "
+                "WHERE routine_schema = %s AND routine_type IN ('FUNCTION', 'PROCEDURE') "
                 "ORDER BY routine_name",
                 (schema,),
             ).fetchall()
@@ -230,6 +243,18 @@ class PgIntrospector:
                 "ORDER BY ordinal_position",
                 (schema, name),
             ).fetchall()
+            # A materialized view: information_schema does not list it
+            materialized = [] if cols_rows else conn.execute(
+                "SELECT a.attname, format_type(a.atttypid, a.atttypmod), 'YES', NULL, "
+                "a.attnum::int, NULL, NULL "
+                "FROM pg_catalog.pg_attribute a "
+                "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind = 'm' "
+                "AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+                (schema, name),
+            ).fetchall()
+            cols_rows = cols_rows or materialized
             columns = [
                 ColumnInfo(
                     name=r[0], data_type=r[1], is_nullable=(r[2] == "YES"),
@@ -263,7 +288,7 @@ class PgIntrospector:
                 "WHERE table_schema = %s AND table_name = %s",
                 (schema, name),
             ).fetchone()
-            obj_type = "view" if type_row and type_row[0] == "VIEW" else "table"
+            obj_type = "view" if materialized or (type_row and type_row[0] == "VIEW") else "table"
 
             # Description
             desc_row = conn.execute(
@@ -402,7 +427,8 @@ class PgIntrospector:
                 FROM pg_catalog.pg_proc p
                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
                 JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-                WHERE n.nspname = %s AND p.proname = %s
+                WHERE n.nspname = %s AND p.proname = %s AND p.prokind <> 'a'
+                ORDER BY p.oid
                 LIMIT 1
             """, (schema, name)).fetchone()
 
@@ -485,7 +511,7 @@ class PgIntrospector:
         """Return the full SQL DDL/definition for a database object.
 
         Uses PostgreSQL catalog functions for accurate DDL generation:
-          - Tables: Reconstructs CREATE TABLE with columns, constraints, indexes
+          - Tables: Reconstructs CREATE TABLE with columns, constraints, indexes, triggers
           - Views:  pg_get_viewdef()
           - Functions: pg_get_functiondef()
           - Sequences: Reconstructs CREATE SEQUENCE from attributes
@@ -506,20 +532,40 @@ class PgIntrospector:
         else:
             return ""
 
+    @staticmethod
+    def _without_outer_parens(expr: str) -> str:
+        """The expression without its outer brackets, when they are one pair around all of it."""
+        if not (expr.startswith("(") and expr.endswith(")")):
+            return expr
+        depth = 0
+        for ch in expr[1:-1]:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    return expr
+        return expr[1:-1] if depth == 0 else expr
+
     def _get_table_ddl(self, schema: str, name: str) -> str:
         """Reconstruct CREATE TABLE DDL from catalog."""
         with self.pool.connection() as conn:
             # Columns
             cols = conn.execute("""
                 SELECT
-                    a.attname,
+                    quote_ident(a.attname),
                     pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
                     a.attnotnull,
-                    pg_get_expr(d.adbin, d.adrelid) AS default_val
+                    pg_get_expr(d.adbin, d.adrelid) AS default_val,
+                    CASE WHEN i.is_identity = 'YES' THEN i.identity_generation::text END AS identity,
+                    coalesce(i.is_generated = 'ALWAYS', false) AS generated,
+                    quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS full_name
                 FROM pg_catalog.pg_attribute a
                 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                LEFT JOIN information_schema.columns i
+                    ON i.table_schema = n.nspname AND i.table_name = c.relname AND i.column_name = a.attname
                 WHERE n.nspname = %s AND c.relname = %s
                   AND a.attnum > 0 AND NOT a.attisdropped
                 ORDER BY a.attnum
@@ -530,11 +576,12 @@ class PgIntrospector:
 
             # Constraints
             constraints = conn.execute("""
-                SELECT pg_get_constraintdef(c.oid), c.conname, c.contype
+                SELECT pg_get_constraintdef(c.oid), quote_ident(c.conname), c.contype
                 FROM pg_catalog.pg_constraint c
                 JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
                 JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
                 WHERE n.nspname = %s AND r.relname = %s
+                  AND c.contype <> 'n'  -- PostgreSQL 18 also lists NOT NULL here; the columns say it
                 ORDER BY c.contype, c.conname
             """, (schema, name)).fetchall()
 
@@ -553,11 +600,25 @@ class PgIntrospector:
                 ORDER BY i.indexrelid
             """, (schema, name)).fetchall()
 
+            # Triggers
+            triggers = conn.execute("""
+                SELECT pg_get_triggerdef(t.oid)
+                FROM pg_catalog.pg_trigger t
+                JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = %s AND c.relname = %s AND NOT t.tgisinternal
+                ORDER BY t.tgname
+            """, (schema, name)).fetchall()
+
         # Build DDL
         lines = []
-        for col_name, data_type, notnull, default_val in cols:
+        for col_name, data_type, notnull, default_val, identity, generated, _full_name in cols:
             col_def = f"    {col_name} {data_type}"
-            if default_val:
+            if generated and default_val:
+                col_def += f" GENERATED ALWAYS AS ({self._without_outer_parens(default_val)}) STORED"
+            elif identity:
+                col_def += f" GENERATED {identity} AS IDENTITY"
+            elif default_val:
                 col_def += f" DEFAULT {default_val}"
             if notnull:
                 col_def += " NOT NULL"
@@ -567,13 +628,13 @@ class PgIntrospector:
         for con_def, con_name, _con_type in constraints:
             lines.append(f"    CONSTRAINT {con_name} {con_def}")
 
-        ddl = f"CREATE TABLE {schema}.{name} (\n"
+        ddl = f"CREATE TABLE {cols[0][6]} (\n"
         ddl += ",\n".join(lines)
         ddl += "\n);\n"
 
-        # Append indexes as separate statements
-        for (idx_def,) in indexes:
-            ddl += f"\n{idx_def};\n"
+        # Append indexes and triggers as separate statements
+        for (extra_def,) in [*indexes, *triggers]:
+            ddl += f"\n{extra_def};\n"
 
         return ddl
 
@@ -590,7 +651,7 @@ class PgIntrospector:
         if not row or not row[0]:
             return ""
 
-        kind = "VIEW"
+        kind = "OR REPLACE VIEW"
         # Check if materialized
         with self.pool.connection() as conn:
             mat = conn.execute("""
@@ -601,22 +662,23 @@ class PgIntrospector:
         if mat and mat[0] == 'm':
             kind = "MATERIALIZED VIEW"
 
-        return f"CREATE OR REPLACE {kind} {schema}.{name} AS\n{row[0]};\n"
+        body = row[0].rstrip()
+        if body.endswith(";"):
+            body = body[:-1]
+        return f"CREATE {kind} {schema}.{name} AS\n{body};\n"
 
     def _get_function_ddl(self, schema: str, name: str) -> str:
-        """Get CREATE FUNCTION DDL using pg_get_functiondef."""
+        """Get CREATE FUNCTION / PROCEDURE DDL: every version of the name, one per argument list."""
         with self.pool.connection() as conn:
-            row = conn.execute("""
+            rows = conn.execute("""
                 SELECT pg_get_functiondef(p.oid)
                 FROM pg_catalog.pg_proc p
                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                WHERE n.nspname = %s AND p.proname = %s
-                LIMIT 1
-            """, (schema, name)).fetchone()
+                WHERE n.nspname = %s AND p.proname = %s AND p.prokind <> 'a'
+                ORDER BY p.oid
+            """, (schema, name)).fetchall()
 
-        if not row or not row[0]:
-            return ""
-        return row[0] + ";\n"
+        return "\n".join(f"{r[0]};\n" for r in rows)
 
     def _get_sequence_ddl(self, schema: str, name: str) -> str:
         """Reconstruct CREATE SEQUENCE DDL from attributes."""

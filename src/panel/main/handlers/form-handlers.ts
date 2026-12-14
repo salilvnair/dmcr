@@ -376,7 +376,7 @@ export async function handleFormMessage(ctx: HandlerContext, msg: Message): Prom
     }
 
     case "openUpdatable": {
-      const { kind, name, detail, op } = (msg.payload ?? {}) as { kind: import('../../../services/schema/env-query').UpdateKind; name: string; detail?: string; op?: 'update' | 'delete' };
+      const { kind, name, detail, op } = (msg.payload ?? {}) as { kind: import('../../../services/schema/env-query').UpdateKind; name: string; detail?: string; op?: 'update' | 'delete' | 'alter' };
       try {
         const { generationEnv, generationSchema } = await import('../../../services/schema/env-schema.js');
         const { updateTemplate } = await import('../../../services/schema/env-query.js');
@@ -384,10 +384,27 @@ export async function handleFormMessage(ctx: HandlerContext, msg: Message): Prom
         const schema = generationSchema() || 'public';
         // no schema in what a change says: each environment's schema is its search_path
         const sql = stripSchema(await updateTemplate(generationEnv(), schema, kind, name, detail ?? '', op), schema);
-        const hint = `${op === 'delete' ? 'delete_from' : 'update'}_${name}`.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+$/, '');
+        const hint = `${op === 'delete' ? 'delete_from' : op === 'alter' ? 'alter' : 'update'}_${name}`.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+$/, '');
         webview.postMessage({ type: 'formPrefill', payload: { form: 'freeform', sql, hint } });
         webview.postMessage({ type: 'updatableOpened', payload: { kind } });
       } catch (e) { webview.postMessage({ type: 'updatableOpened', payload: { kind, error: e instanceof Error ? e.message : String(e) } }); }
+      return true;
+    }
+
+    /* ── DDL / DML / Freeform: what the tables named on the form (or changed by its SQL) look like now ── */
+    case "currentTables": {
+      const { requestId, names, sql } = (msg.payload ?? {}) as { requestId?: string; names?: string[]; sql?: string };
+      const { generationEnv, generationSchema } = await import('../../../services/schema/env-schema.js');
+      const env = generationEnv();
+      try {
+        const { currentTables } = await import('../../../services/schema/env-query.js');
+        const { tablesChangedBy } = await import('../../../services/schema/sql-tables.js');
+        const { stripSchema } = await import('../../../services/schema/placeholders.js');
+        const schema = generationSchema() || 'public';
+        const tables = await currentTables(env, schema, [...(names ?? []), ...tablesChangedBy(sql ?? '')]);
+        // no schema in what the forms show: each environment's schema is its search_path
+        webview.postMessage({ type: 'currentTables', payload: { requestId, env, tables: tables.map(t => ({ ...t, ddl: stripSchema(t.ddl, schema) })) } });
+      } catch (e) { webview.postMessage({ type: 'currentTables', payload: { requestId, env, tables: [], error: e instanceof Error ? e.message : String(e) } }); }
       return true;
     }
 

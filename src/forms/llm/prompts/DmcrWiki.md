@@ -437,7 +437,8 @@ Structure changes from a form: tables, columns, sequences, schemas and grants. Y
 | Action | What you fill in |
 |---|---|
 | CREATE TABLE | Tables, plus optional Schema, Sequence and grants. |
-| ALTER TABLE — add columns | Tables and the columns to add, plus optional Schema, Sequence and grants. |
+| ALTER TABLE — add columns | Tables and the columns to add, plus optional Schema, Sequence and grants. The table's current definition is shown under its name. |
+| ALTER TABLE — change or drop | Pick a table: Freeform opens with `ALTER TABLE` started and the table's current definition. |
 | CREATE SEQUENCE | Sequence and Sequence GRANTs. |
 | GRANT — table privileges | Tables to grant on (one per line or comma-separated) and Table GRANTs. |
 | GRANT — sequence privileges | Sequence to grant on and Sequence GRANTs. |
@@ -461,7 +462,7 @@ Insert rows into one table from a grid. The result opens on the [change card](#t
 
 ### Fields
 
-- **Target Table**: the table name, without a schema. **Load example** fills in a sample table, columns and rows.
+- **Target Table**: the table name, without a schema. Picking a table that exists fills in its columns and shows its current definition; columns the database fills itself (ids, defaults) are left out and can be added with a click. **Load example** fills in a sample table, columns and rows.
 - **Columns**: **Column name** and **Data type** for each column. For `varchar` and `custom…`, **Type detail** holds the full type (for example `varchar(100)`).
 - **Rows**: one grid row per row to insert. **Add row**, **Clear rows**.
 - **Idempotency (recommended)**: **Idempotent (use ON CONFLICT)** (on by default), the conflict target columns, the action (**ON CONFLICT DO NOTHING** or **ON CONFLICT DO UPDATE**), and for DO UPDATE the columns to update (blank means all non-key columns). These settings are passed to the AI with the rows.
@@ -2271,7 +2272,7 @@ Right-click a node:
 | Node | Menu items |
 |---|---|
 | Any | **Copy Name** |
-| Table, view, function, sequence | **Copy DDL** |
+| Table, view, function, sequence | **View DDL** (also the eye on its row), **Copy DDL** |
 | Schema | **Document Schema**, **Detect Dead Columns** (when on in AI Features) |
 | Table | **Generate INSERT rows** (opens DML), **Generate ALTER TABLE** (opens DDL), **Snapshot table** |
 
@@ -2336,13 +2337,21 @@ With two or more pending changes, two buttons appear above the list:
 
 ### LLM Provider
 
-Settings > **LLM Provider** has two parts.
+Settings > **LLM Provider** has three parts.
 
 **LLM Provider Configuration**
 
 - **Available Providers**: GitHub Copilot and every custom provider you added.
 - **Active Provider** and **Default Model**: what DMCR uses now.
 - **Available Models**: click a model chip, then **Save as Default**. **Cancel** drops the choice.
+
+**Database definitions sent to the AI**
+
+Before the AI answers, DMCR reads the current definition of every object your request names (tables, views, functions, procedures, sequences, enums and other types) and sends them along. This number is the most characters it sends with one request: 60,000 unless you change it, from 5,000 to 2,000,000.
+
+- What your SQL changes goes first. An object is sent whole or not at all.
+- What did not fit is named on the change card, or under the Assistant's answer. Raise the number to include it.
+- A higher number costs more per request. Use a lower one for a local model with a small context.
 
 **Custom LLM Providers**
 

@@ -19,7 +19,8 @@ if (!python || !url) { console.error('usage: node test/scripts/mcp-parity.mjs <p
 const out = path.join(root, 'out-unit', 'builtin-pg.cjs');
 await esbuild.build({ entryPoints: [path.join(root, 'src/services/mcp/server/builtin-pg.ts')], bundle: true, platform: 'node', format: 'cjs', outfile: out, logLevel: 'error' });
 const { BuiltinPgServer } = createRequire(import.meta.url)(out);
-const mine = new BuiltinPgServer(url);
+// PGOPTIONS (DMCR sets the environment's search_path with it) goes to both
+const mine = new BuiltinPgServer(url, { pgOptions: process.env.PGOPTIONS });
 
 const proc = spawn(python, ['-m', 'app_mcp.server'], { cwd: path.join(root, 'out-unit'), env: { ...process.env, APP_PG_CONN: url, PYTHONPATH: path.join(root, 'pgsql_mcp'), APP_MCP_CONFIG: 'none', APP_MCP_LOG_HOME: path.join(root, 'out-unit', 'mcp-logs') }, stdio: ['pipe', 'pipe', 'ignore'] });
 const waiting = new Map();
