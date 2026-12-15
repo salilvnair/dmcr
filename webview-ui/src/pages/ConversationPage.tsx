@@ -17,6 +17,7 @@ import { defaultDmcrRendererProvider } from '../chat-renderers/DefaultConversati
 import { dmcrHelpRendererProvider } from '../chat-renderers/DmcrHelpRenderer';
 import { dmcrMetadataFormRendererProvider } from '../chat-renderers/DmcrMetadataFormRenderer';
 import DdlModal, { type DdlTarget } from '../components/DdlModal';
+import { copyRowsRendererProvider } from '../components/CopyRows';
 import { dmcrSchemaServerPickerRenderer } from '../chat-renderers/DmcrSchemaServerPickerRenderer';
 import { getVsCodeApi } from '../vscode';
 import { matchGreeting } from '../utils/greetingMatcher';
@@ -976,6 +977,7 @@ export default function ConversationPage({ isDark = true, availableSchemas = [],
               dmcrErrorRendererProvider,
               dmcrMetadataFormRendererProvider,
               dmcrSchemaServerPickerRenderer,
+              copyRowsRendererProvider,
               defaultDmcrRendererProvider,
             ],
             stream: { enabled: true, transport: 'sse' },

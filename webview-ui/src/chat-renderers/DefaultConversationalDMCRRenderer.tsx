@@ -230,7 +230,7 @@ export const defaultDmcrRendererProvider = {
   match: ({ effectiveType, payload }: { effectiveType: string; rawText: string; payload: unknown }) => {
     if (effectiveType === 'DmcrChange') return false;
     if (effectiveType === 'DmcrMetadataForm') return false;
-    if (effectiveType === 'SchemaServerPicker') return false;
+    if (effectiveType === 'SchemaServerPicker' || effectiveType === 'DmcrCopyRows') return false;
     const p = payload as Record<string, unknown> | null;
     if (effectiveType === 'text' && typeof p?.rawText === 'string' && p.rawText.trim().length > 0) return true;
     if (typeof payload === 'string' && (payload as string).trim().length > 0) return true;

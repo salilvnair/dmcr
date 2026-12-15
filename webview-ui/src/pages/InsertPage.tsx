@@ -1,4 +1,5 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { useOwnEcho } from '../services/ownEcho';
 import { postMsg } from '../vscode';
 import ChangeCard, { type ChangeData } from '../components/ChangeCard';
 import ProgressScreen from '../components/ProgressScreen';
@@ -7,10 +8,13 @@ import MultiSelectDropdown from '../components/MultiSelectDropdown';
 import DateTimePicker from '../components/DateTimePicker';
 import { FieldHint } from '../components/FieldHint';
 import { nextColumnName } from '../utils/columnName';
-import { ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, TrashIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
+import { RenameIcon, ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, TrashIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
 import type { FormSnapshot } from '../types';
 import EditExisting from '../components/EditExisting';
-import { CurrentTables, TableNameInput, findTable, useCurrentTables, type TableColumn } from '../components/CurrentTables';
+import { CurrentTables, TablePicker, findTable, useCurrentTables, type TableColumn } from '../components/CurrentTables';
+import { SideRail, RailHead, type RailGroup } from '../components/SideRail';
+import FormSwitch from '../components/FormSwitch';
+import { CopyRowsStart } from '../components/CopyRows';
 import './InsertPage.css';
 
 /* ── Types ─────────────────────────────────────────────────────── */
@@ -61,12 +65,14 @@ const TYPE_ITEMS: SelectOption[] = [
   { value: 'custom', label: 'custom\u2026' },
 ];
 
-type DmlAction = 'insert' | 'update' | 'delete';
-const DML_ITEMS: SelectOption[] = [
-  { value: 'insert', label: 'INSERT rows' },
-  { value: 'update', label: 'UPDATE rows' },
-  { value: 'delete', label: 'DELETE rows' },
-];
+type DmlAction = 'insert' | 'update' | 'delete' | 'copy';
+const GROUPS: RailGroup[] = [{ title: 'Rows', items: [
+  { id: 'insert', icon: <PlusIcon size={16} />, title: 'Insert rows', desc: 'Add new rows to a table' },
+  { id: 'update', icon: <RenameIcon size={16} />, title: 'Update rows', desc: 'Change values in existing rows' },
+  { id: 'delete', icon: <TrashIcon size={16} />, title: 'Delete rows', desc: 'Remove the rows you pick' },
+] }, { title: 'Between databases', items: [
+  { id: 'copy', icon: <DuplicateIcon size={16} />, title: 'Copy rows', desc: 'Rows one database has and the other does not' },
+] }];
 
 const CONFLICT_ITEMS: SelectOption[] = [
   { value: 'do_nothing', label: 'ON CONFLICT DO NOTHING' },
@@ -108,8 +114,9 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
   const [genError, setGenError] = useState<GenError | null>(null);
 
   /* Apply prefill when parent updates initialState from Schema Explorer shortcut */
+  const echo = useOwnEcho();
   useEffect(() => {
-    if (initialState?.tableName) { setTableName(initialState.tableName); setAction('insert'); }
+    if (initialState?.tableName && !echo.isOwn(initialState.tableName)) { setTableName(initialState.tableName); setAction('insert'); }
   }, [initialState?.tableName]);
 
   useEffect(() => {
@@ -119,6 +126,7 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
 
   /* Report key field changes to parent for snapshot persistence */
   useEffect(() => {
+    echo.sent(tableName);
     onStateChange?.({ tableName, changeNameHint, metaAuthor });
   }, [tableName, changeNameHint, metaAuthor]);
 
@@ -143,7 +151,20 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
   }, [now]);
   const bare = (n: string) => n.trim().replace(/"/g, '').toLowerCase();
   const leftOut = now ? now.columns.filter(c => !columns.some(x => bare(x.name) === bare(c.name))) : [];
+  // a table that exists: its columns as a list to tick; typed by hand when asked, or when some are not in the table
+  const [byHand, setByHand] = useState(false);
   const unknown = now ? columns.filter(x => x.name.trim() && !now.columns.some(c => bare(c.name) === bare(x.name))) : [];
+
+  const ticks = !!now && !byHand && unknown.length === 0;
+  const toggleColumn = (c: TableColumn) => {
+    const at = columns.findIndex(x => bare(x.name) === bare(c.name));
+    if (at >= 0) { const name = columns[at].name.trim(); setRows(rr => rr.map(r => { const n = { ...r }; delete n[name]; return n; })); }
+    setColumns(prev => {
+      const named = prev.filter(x => x.name.trim() && bare(x.name) !== bare(c.name));
+      const order = new Map((now?.columns ?? []).map((x, i) => [bare(x.name), i]));
+      return at >= 0 ? (named.length ? named : [{ name: '', type: 'text', customType: '' }]) : [...named, toSpec(c.name, c.type)].sort((a, b) => (order.get(bare(a.name)) ?? 999) - (order.get(bare(b.name)) ?? 999));
+    });
+  };
 
   // ── Message listener ─────────────────────────────────────────
   useEffect(() => {
@@ -343,26 +364,23 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
 
   const activeCols = columns.filter(c => c.name.trim());
 
-  const modeCard = (
-    <div className="ins-card">
-      <div className="ins-mode-row">
-        <label className="ins-mode-label">Action</label>
-        <SelectInputView size="md" width={260} options={DML_ITEMS} value={action} onChange={v => { setAction(v as DmlAction); setStatus(null); }} />
-      </div>
-    </div>
+  const picked = GROUPS.flatMap(g => g.items).find(i => i.id === action);
+  const shell = (body: ReactNode) => (
+    <SideRail label="What to do" groups={GROUPS} value={action} onPick={v => { setAction(v as DmlAction); setStatus(null); }} top={<FormSwitch value="insert" />}>
+      <RailHead title={picked?.title} desc={picked?.desc} />
+      {body}
+    </SideRail>
   );
-  if (action !== 'insert') return (
+  if (action === 'copy') return shell(<div className="ins-page"><CopyRowsStart /></div>);
+  if (action !== 'insert') return shell(
     <div className="ins-page">
-      {modeCard}
       <div className="ins-card"><EditExisting kind="table" op={action} /></div>
     </div>
   );
 
-  return (
+  return shell(
     <div className="ins-page">
       {genError && <GenErrorBox error={genError} />}
-
-      {modeCard}
 
       <div className="ins-banner">
         <div className="ins-banner-title">Tip</div>
@@ -375,7 +393,7 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
       <div className="ins-card">
         <div className="ins-section-title">Target Table <FieldHint text="The table to seed, without a schema: DMCR runs it in each environment's schema (DMCR Config)." example="users, disconnect_requests" /></div>
         <div className="ins-target-row">
-          <TableNameInput value={tableName} onChange={setTableName} />
+          <TablePicker value={tableName} onChange={setTableName} />
           <ButtonView variant="secondary" iconLeft={<TemplateIcon />} label="Load example" onClick={loadExample} />
         </div>
         <CurrentTables state={now ? { ...currentTables, tables: [now] } : currentTables} />
@@ -384,6 +402,19 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
       {/* Columns */}
       <div className="ins-card">
         <div className="ins-section-title">Columns</div>
+        {ticks && now ? <>
+          <div className="ct">{now.columns.map(c => {
+            const on = columns.some(x => bare(x.name) === bare(c.name));
+            return (
+              <div key={c.name} className="ct-row" onClick={() => toggleColumn(c)}>
+                <span onClick={e => e.stopPropagation()}><CheckboxView size="sm" checked={on} onChange={() => toggleColumn(c)} accentColor="var(--dm-c-4f46e5)" /></span>
+                <b>{c.name}</b><span className="ct-type">{c.type}</span>
+                <span className={`ct-note${!on && c.notNull && !c.filled ? ' ct-note--must' : ''}`}>{on ? '' : c.filled ? 'the database fills it' : c.notNull ? 'needs a value' : 'stays empty'}</span>
+              </div>
+            );
+          })}</div>
+          <div className="ct-foot"><span>Ticked columns get a field in the rows below.</span><ButtonView size="sm" variant="ghost" label="Type the columns myself" onClick={() => setByHand(true)} /></div>
+        </> : <>
         {columns.map((col, idx) => {
           const hasCustom = col.type === 'varchar' || col.type === 'custom';
           return (
@@ -425,6 +456,8 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
             {leftOut.map(c => <ButtonView key={c.name} size="sm" variant="secondary" iconLeft={<PlusIcon size={11} />} label={c.name} title={`${c.type}${c.def ? `, default ${c.def}` : ''}`} onClick={() => addColumn(toSpec(c.name, c.type))} />)}
           </div>
         )}
+        {now && byHand && unknown.length === 0 && <div className="ct-foot"><ButtonView size="sm" variant="ghost" label={`Pick from the columns of ${now.name}`} onClick={() => setByHand(false)} /></div>}
+        </>}
       </div>
 
       {/* Rows */}
@@ -497,10 +530,8 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
       </div>
 
       {/* Metadata */}
-      <div className="ins-card">
-        <div className="ins-section-title">
-          <TagIcon size={12} style={{ verticalAlign: '-2px', marginRight: 6 }} />Metadata <span style={{ fontWeight: 400, opacity: 0.6, fontSize: 11 }}>(optional &mdash; AI fills if empty)</span>
-        </div>
+      <details className="ins-card ins-more">
+        <summary><TagIcon size={13} />Tags, ticket, dependencies, author <span>optional, the AI fills what is empty</span></summary>
         <div className="ins-col-field" style={{ marginBottom: 8 }}>
           <label className="ins-col-label">Tags <span style={{ fontWeight: 400, opacity: 0.6, fontSize: 11 }}>(comma-separated)</span></label>
           <input className="ins-input" value={metaTags} onChange={e => setMetaTags(e.target.value)}
@@ -526,7 +557,7 @@ export default function InsertPage({ visible, form, availableSchemas = [], exist
           <input className="ins-input" value={metaAuthor} onChange={e => setMetaAuthor(e.target.value)}
             placeholder="Author" />
         </div>
-      </div>
+      </details>
 
       {/* Actions */}
       <div className="ins-actions">

@@ -3,6 +3,7 @@
  *
  * Uses the `git` CLI via child_process. Requires `git` on PATH.
  */
+import { oneAtATime } from './one-at-a-time';
 import * as vscode from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
@@ -169,16 +170,14 @@ export async function getUnstagedChanges(changesDir: string): Promise<string[]> 
 /** Pull (rebase, or a merge when that stops), renumbering a change whose number the other DBA already used. */
 export async function pull(): Promise<boolean> {
   const ts = await import('./team-sync.js');
-  return (await ts.pull(await teamRepo())).ok;
+  return oneAtATime(async () => (await ts.pull(await teamRepo())).ok);
 }
 
 /** Stage, commit, and optionally push a specific folder. */
-export async function commitAndPush(
-  folderRel: string,
-  commitMessage: string,
-  push = true,
-  remote = 'origin',
-): Promise<GitSyncResult> {
+export function commitAndPush(folderRel: string, commitMessage: string, push = true, remote = 'origin'): Promise<GitSyncResult> {
+  return oneAtATime(() => commitAndPushNow(folderRel, commitMessage, push, remote));
+}
+async function commitAndPushNow(folderRel: string, commitMessage: string, push: boolean, remote: string): Promise<GitSyncResult> {
   const cwd = getCwd();
   const result: GitSyncResult = { ok: false, pulled: false, committed: false, pushed: false };
 
@@ -219,7 +218,10 @@ export async function commitAndPush(
  * One local commit of exactly these paths (folders or files), nothing else that happens to be staged or
  * changed: an import saves several change folders and commits them together.
  */
-export async function commitPaths(paths: string[], commitMessage: string): Promise<{ ok: boolean; commitHash?: string; error?: string }> {
+export function commitPaths(paths: string[], commitMessage: string): Promise<{ ok: boolean; commitHash?: string; error?: string }> {
+  return oneAtATime(() => commitPathsNow(paths, commitMessage));
+}
+async function commitPathsNow(paths: string[], commitMessage: string): Promise<{ ok: boolean; commitHash?: string; error?: string }> {
   const cwd = getCwd();
   try {
     await git(['add', '--', ...paths.map(abs)], cwd);
@@ -234,10 +236,10 @@ export async function commitPaths(paths: string[], commitMessage: string): Promi
  * Full sync: pull → stage all changes under changesDir → commit → push.
  * Used by /sync command and manual sync button.
  */
-export async function fullSync(
-  changesDir: string,
-  commitMessage: string,
-): Promise<GitSyncResult> {
+export function fullSync(changesDir: string, commitMessage: string): Promise<GitSyncResult> {
+  return oneAtATime(() => fullSyncNow(changesDir, commitMessage));
+}
+async function fullSyncNow(changesDir: string, commitMessage: string): Promise<GitSyncResult> {
   const cwd = getCwd();
   const result: GitSyncResult = { ok: false, pulled: false, committed: false, pushed: false };
   try {
@@ -344,8 +346,11 @@ export async function commitTeamFile(file: string | string[], message: string): 
 }
 
 /** commitPaths, then (with a remote) pull and push, like commitAndPush for one folder */
-export async function commitPathsAndPush(paths: string[], commitMessage: string, remote = 'origin'): Promise<GitSyncResult> {
-  const c = await commitPaths(paths, commitMessage);
+export function commitPathsAndPush(paths: string[], commitMessage: string, remote = 'origin'): Promise<GitSyncResult> {
+  return oneAtATime(() => commitPathsAndPushNow(paths, commitMessage, remote));
+}
+async function commitPathsAndPushNow(paths: string[], commitMessage: string, remote: string): Promise<GitSyncResult> {
+  const c = await commitPathsNow(paths, commitMessage);
   const base: GitSyncResult = { ok: c.ok, pulled: false, committed: c.ok, pushed: false, commitHash: c.commitHash, commitMessage, error: c.error };
   if (!c.ok) { return base; }
   if (await hasRemote(remote, getCwd())) { return pullThenPush(base); }

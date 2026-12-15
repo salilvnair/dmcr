@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ButtonView, MergeIcon, CheckCircleIcon, WarningTriangleIcon, RefreshIcon, BranchIcon, UndoIcon, ArrowRightIcon, GithubMarkIcon } from '@salilvnair/dui';
 import { postMsg } from '../../vscode';
 import { ChangeIdLabel } from '../runner/views/ChangeIdLabel';
@@ -7,7 +7,8 @@ import type { Conflict, ConflictReport } from './conflictTypes';
 import './Conflicts.css';
 
 /** Conflicts between projects, like git status after a merge: what both sides changed, and how it was resolved. */
-export function ConflictsCard({ visible, dbaName, onChanged }: { visible: boolean; dbaName: string; onChanged: () => void }) {
+/** onReport: what was found, for the tab's count and the projects' conflict chips */
+export function ConflictsCard({ visible, dbaName, onChanged, onReport }: { visible: boolean; dbaName: string; onChanged: () => void; onReport?: (r: ConflictReport) => void }) {
   const [report, setReport] = useState<ConflictReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -17,10 +18,13 @@ export function ConflictsCard({ visible, dbaName, onChanged }: { visible: boolea
   const [committing, setCommitting] = useState<string | null>(null);
   const [commitError, setCommitError] = useState<Record<string, string>>({});
 
+  const report$ = useRef(onReport);
+  report$.current = onReport;
+
   const load = useCallback(() => { setLoading(true); postMsg({ type: 'getConflicts' }); }, []);
   useEffect(() => {
     const h = (e: MessageEvent) => {
-      if (e.data?.type === 'conflictsData') { setReport(e.data.payload as ConflictReport); setUncommitted((e.data.payload?.uncommittedMerges ?? {}) as Record<string, string>); setLoading(false); }
+      if (e.data?.type === 'conflictsData') { setReport(e.data.payload as ConflictReport); report$.current?.(e.data.payload as ConflictReport); setUncommitted((e.data.payload?.uncommittedMerges ?? {}) as Record<string, string>); setLoading(false); }
       const rid = String(e.data?.payload?.requestId ?? '');
       if (e.data?.type === 'commitResult' && rid.startsWith('conflict-commit:')) {
         const id = rid.slice('conflict-commit:'.length);

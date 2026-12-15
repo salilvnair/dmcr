@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
-import { ButtonView, SelectInputView, CheckCircleIcon, ModalView, TextInputView, RefreshIcon, WarningTriangleIcon } from '@salilvnair/dui';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { AUTO_ARCHIVE_DEFAULT, archiveList, dayTitle, finishedStore, localDay, type AutoArchive, type Catalog } from '../releases/board';
+import { InfoCircleIcon, ArchiveIcon, SegmentedControlView, StepperInputView, ToggleSwitchView, ButtonView, SelectInputView, CheckCircleIcon, ModalView, TextInputView, RefreshIcon, WarningTriangleIcon } from '@salilvnair/dui';
 import { ListsIcon } from './icons';
 import { PAGE_SIZES, DEFAULT_PAGE_SIZE, setPageSize, usePageSize } from '../../services/listPrefs';
 import { postMsg, reloadPage } from '../../vscode';
+import { openTab } from '../../components/UncommittedBanner';
 import './DmcrConfigPanel.css';
 import { FieldHint } from '../../components/FieldHint';
 
@@ -40,8 +42,76 @@ export function ListsPanel() {
         </div>
       </section>
 
+      <ArchiveCard />
+
       <DangerZone />
     </div>
+  );
+}
+
+const DAYS = [0, 7, 14, 30, 60, 90];
+/** Finished releases archive by themselves. Kept in releases.json, so every DBA of the team has the same rule. */
+function ArchiveCard() {
+  const [saved, setSaved] = useState<AutoArchive | null>(null);
+  const [rule, setRule] = useState<AutoArchive>(AUTO_ARCHIVE_DEFAULT);
+  const [busy, setBusy] = useState('');
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const waiting = useRef('');
+  useEffect(() => {
+    const on = (e: MessageEvent) => {
+      if (e.data?.type !== 'releaseData') return;
+      const p = e.data.payload as { catalog?: Catalog | null; error?: string; saveError?: string; requestId?: string; releasesCommitMessage?: string };
+      if (p.error && !p.catalog) { setSaved(AUTO_ARCHIVE_DEFAULT); return; }
+      const next = p.catalog?.settings?.auto_archive ?? AUTO_ARCHIVE_DEFAULT, mine = !!p.requestId && p.requestId === waiting.current;
+      setSaved(was => { if (!was || mine) setRule(next); return next; });
+      if (mine) { waiting.current = ''; setBusy(''); setNote(p.saveError ? { ok: false, text: p.saveError } : { ok: true, text: p.releasesCommitMessage ?? 'Saved' }); }
+    };
+    window.addEventListener('message', on);
+    postMsg({ type: 'getReleaseData' });
+    return () => window.removeEventListener('message', on);
+  }, []);
+  const dirty = !!saved && JSON.stringify(saved) !== JSON.stringify(rule);
+  const finished = useSyncExternalStore(finishedStore.subscribe, finishedStore.get);
+  const today = localDay(), plan = archiveList(finished ?? [], rule), due = plan.filter(x => x.on <= today), later = plan.filter(x => x.on > today);
+  const name = (x: { release: { id: string; name?: string; date?: string } }) => x.release.name || dayTitle(x.release.date || x.release.id, today);
+  const some = (a: string[]) => (a.length > 3 ? `${a.slice(0, 3).join(', ')} and ${a.length - 3} more` : a.join(', '));
+  const what = !finished ? 'Open Releases once to see which releases are finished.'
+    : due.length ? `${dirty ? 'Once saved, this archives' : 'This archives'} ${some(due.map(name))} the next time Releases reads your databases.`
+      : later.length ? `Nothing to archive today. Next: ${some(later.map(x => `${name(x)} on ${dayTitle(x.on, today)}`))}.` : 'No finished release is waiting.';
+  const set = (patch: Partial<AutoArchive>) => { setNote(null); setRule(r => ({ ...r, ...patch })); };
+  return (
+    <section className="dc-card" data-testid="archive-settings">
+      <div className="dc-card-head">
+        <span className="dc-card-icon"><ArchiveIcon size={15} /></span>
+        <div className="dc-card-titles"><b>Archive finished releases</b><span>A release moves to Archived by itself once every change is on every environment it goes to. Nothing is deleted. The same for the whole team (releases.json).</span></div>
+      </div>
+      <div className="dc-card-body">
+        <div className="dc-row">
+          <label className="dc-row-label">Automatically</label>
+          <div className="dc-row-ctl dc-inline"><ToggleSwitchView checked={rule.enabled} accentColor="var(--dm-c-6366f1)" onChange={enabled => set({ enabled })} label={rule.enabled ? 'On' : 'Off: you archive releases yourself'} labelPosition="right" /></div>
+        </div>
+        <div className="dc-row" style={rule.enabled ? undefined : { opacity: 0.45 }}>
+          <label className="dc-row-label">Days after the release date<FieldHint title="Days after the release date" text="Counted from the release's date. One you take out of Archived by hand stays out." /></label>
+          <div className="dc-row-ctl dc-inline" style={{ flexWrap: 'wrap' }}>
+            <StepperInputView size="md" min={0} max={365} value={rule.days} disabled={!rule.enabled} onChange={days => set({ days })} />
+            <SegmentedControlView size="md" variant="rounded" accentColor="var(--bs-accent)" disabled={!rule.enabled} value={String(rule.days)} onChange={v => set({ days: Number(v) })} options={DAYS.map(d => ({ value: String(d), label: d ? String(d) : 'Same day' }))} />
+          </div>
+        </div>
+        <div className="dc-row" style={rule.enabled ? undefined : { opacity: 0.45 }}>
+          <label className="dc-row-label">Test only releases too<FieldHint title="Test only releases" text="They are finished once everything in them is on test" /></label>
+          <div className="dc-row-ctl dc-inline"><ToggleSwitchView checked={rule.test_only} disabled={!rule.enabled} accentColor="var(--dm-c-6366f1)" onChange={test_only => set({ test_only })} /></div>
+        </div>
+        <div className="dc-row">
+          <label className="dc-row-label" />
+          <div className="dc-row-ctl dc-inline">
+            <ButtonView label={dirty ? 'Save' : 'Saved'} variant={dirty ? 'primary' : 'ghost'} accentColor="var(--dm-c-6366f1)" disabled={!dirty} loading={!!busy} iconLeft={dirty ? undefined : <CheckCircleIcon size={13} />}
+              onClick={() => { const id = `archive-${Date.now()}`; waiting.current = id; setBusy(id); postMsg({ type: 'saveReleaseSettings', payload: { auto_archive: rule, requestId: id } }); }} />
+            {rule.enabled && <span className="dc-archive-next"><InfoCircleIcon size={14} />{what}{!finished && <ButtonView variant="ghost" label="Open Releases" onClick={() => openTab('releases')} />}</span>}
+            {note && <span style={{ fontSize: 12, color: note.ok ? 'var(--text-muted, var(--dm-c-94a3b8))' : 'var(--dm-c-f87171)' }}>{note.text}</span>}
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 

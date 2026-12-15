@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { CodeBlockView, ComboBoxView } from '@salilvnair/dui';
+import { MOST_RESULTS, searchNames } from '../services/searchNames';
+import { CodeBlockView, DatabaseTableIcon, SearchIcon } from '@salilvnair/dui';
 import { postMsg } from '../vscode';
 import './CurrentTables.css';
+import './SideRail.css';
 
 export type TableColumn = { name: string; type: string; notNull: boolean; def: string | null; filled: boolean };
 export type TableInfo = { name: string; ddl: string; columns: TableColumn[] };
@@ -63,20 +65,53 @@ export function CurrentTables({ state }: { state: CurrentTablesState }) {
   );
 }
 
-/** A table name: pick one that exists, or type any. */
-export function TableNameInput({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
-  const [tables, setTables] = useState<string[]>([]);
+/** The environment's tables (the test database), read once while it is shown */
+export function useTables(): { env: string; tables: { name: string; detail: string; columns?: string }[] | null; error: string } {
+  const [state, setState] = useState<{ env: string; tables: { name: string; detail: string; columns?: string }[] | null; error: string }>({ env: '', tables: null, error: '' });
   useEffect(() => {
     const h = (e: MessageEvent) => {
       const { type, payload } = e.data ?? {};
-      if (type === 'updatable' && payload?.kind === 'table') setTables((payload.items ?? []).map((i: { name: string }) => i.name));
+      if (type === 'updatable' && payload?.kind === 'table') setState({ env: payload.env ?? '', tables: payload.items ?? [], error: payload.error ?? '' });
     };
     window.addEventListener('message', h);
     postMsg({ type: 'listUpdatable', payload: { kind: 'table' } });
     return () => window.removeEventListener('message', h);
   }, []);
-  // the list closes on a click elsewhere; Tab and Escape close it too, and a complete name needs no list
-  const close = (e: KeyboardEvent) => { if (e.key === 'Tab' || e.key === 'Escape') document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); };
-  const options = tables.includes(value) ? [] : tables.map(t => ({ value: t, label: t }));
-  return <div style={{ flex: 1, minWidth: 0 }} onKeyDown={close}><ComboBoxView options={options} value={value} onChange={onChange} disabled={disabled} placeholder="table" style={{ width: '100%' }} /></div>;
+  return state;
+}
+
+const TableIcon = () => <DatabaseTableIcon size={14} />;
+/** A table: search and pick one that exists, or type any name. The list folds away once it is picked. */
+export function TablePicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { env, tables, error } = useTables();
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const q = value.trim().toLowerCase();
+  const picked = tables?.find(t => t.name.toLowerCase() === clean(value).split('.').pop()!.toLowerCase());
+  // only what was searched for: a real database has hundreds. Names that start with it come first.
+  const hits = open ? searchNames(tables ?? [], clean(value).split('.').pop()!) : [], shown = hits.slice(0, MOST_RESULTS);
+  useEffect(() => {
+    if (!open) return;
+    const h = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node) ) setOpen(false); };
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, [open]);
+  const move = (e: KeyboardEvent, d: number) => {
+    const rows = [...(box.current?.querySelectorAll<HTMLElement>('.tbp-row') ?? [])], i = rows.indexOf(document.activeElement as HTMLElement);
+    e.preventDefault(); (rows[i + d] ?? (d < 0 ? box.current?.querySelector('input') : undefined))?.focus();
+  };
+  return (
+    <div ref={box} className="tbp" style={{ flex: 1, minWidth: 0 }} onKeyDown={e => { if (e.key === 'ArrowDown') { setOpen(true); move(e, 1); } else if (e.key === 'ArrowUp') move(e, -1); else if (e.key === 'Escape' || (e.key === 'Tab' && !shown.length)) setOpen(false); }}>
+      <label className="tbp-search"><SearchIcon size={14} />
+        <input value={value} placeholder={tables?.length ? `Type to search ${tables.length} ${tables.length === 1 ? 'table' : 'tables'}` : 'Type a table name'} spellCheck={false} aria-label="Table" onFocus={e => e.target.select()} onChange={e => { onChange(e.target.value); setOpen(true); }} />
+        {picked && !shown.length && picked.detail && <span className="tbp-env">{picked.detail}</span>}
+        {env && <span className="tbp-env">{env}</span>}</label>
+      {(error || (open && q)) && <div className="tbp-list">
+        {error ? <div className="tbp-note tbp-note--error">Could not read the tables: {error}</div> : tables === null ? <div className="tbp-note">Reading the tables…</div>
+          : !tables.length ? <div className="tbp-note">There are no tables yet.</div> : !shown.length ? <div className="tbp-note">No table has that name{env ? ` on ${env}` : ''}. You can still use it.</div>
+          : shown.map(t => <button key={t.name} type="button" className={`tbp-row${picked?.name === t.name ? ' is-on' : ''}`} onClick={() => { onChange(t.name); setOpen(false); }}><TableIcon /><span className="tbp-name"><b>{t.name}</b>{t.columns && <small>{t.columns}</small>}</span><small>{t.detail}</small></button>)}
+        {hits.length > MOST_RESULTS && <div className="tbp-note">{hits.length - MOST_RESULTS} more. Keep typing to narrow it down.</div>}
+      </div>}
+    </div>
+  );
 }

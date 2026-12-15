@@ -4,8 +4,8 @@ End-to-end tests for `dmcr.sh` and `dmcr.ps1` against a throwaway PostgreSQL 16 
 
 | Command | What runs |
 |---|---|
-| `npm run test:runner` | `high.sh`, `security.sh`, `rehearsal.sh`, `roundtrip.sh`, `promotion.sh`, `envnames.sh`, `releases.sh`, `zerodowntime.sh`, `review.sh` and `hardening.sh` inside the container (Bash runner) |
-| `npm run test:runner:ps` | `high.ps1`, `security.ps1`, `rehearsal.ps1`, `roundtrip.ps1`, `promotion.ps1`, `envnames.ps1`, `quoting.ps1`, `releases.ps1`, `zerodowntime.ps1`, `review.ps1` and `hardening.ps1` under Windows PowerShell 5.1; psql runs in the container through `psql-shim.ps1` |
+| `npm run test:runner` | `high.sh`, `security.sh`, `rehearsal.sh`, `roundtrip.sh`, `promotion.sh`, `envnames.sh`, `releases.sh`, `only.sh`, `zerodowntime.sh`, `review.sh` and `hardening.sh` inside the container (Bash runner) |
+| `npm run test:runner:ps` | `high.ps1`, `security.ps1`, `rehearsal.ps1`, `roundtrip.ps1`, `promotion.ps1`, `envnames.ps1`, `quoting.ps1`, `releases.ps1`, `only.ps1`, `zerodowntime.ps1`, `review.ps1` and `hardening.ps1` under Windows PowerShell 5.1; psql runs in the container through `psql-shim.ps1` |
 
 What the suites cover:
 
@@ -40,6 +40,7 @@ What the suites cover:
   - rollbacks in ST of all of B, B updates only, B inserts only, A inserts only and A updates only (`revert --project --kind`), with `--dry-run`;
   - a scoped revert is refused when a later change outside the scope requires one of its changes or uses a structure it changed;
   - `project`, `release`, `kind`, `requested_by` and `created_by` are recorded in `dmcr.change_log`; registry upgrade; `release list/show`; dropped changes; unknown projects, kinds and releases; kind inference.
+- **only** — `deploy --only <id,id>` (a missing requirement, an unknown id and an empty list are refused) and test only projects and releases (`"environments"` in releases.json), on databases of its own.
 - **zerodowntime** — the Releases › Zero-downtime templates (rename, change type, NOT NULL, foreign key, index) written with `${schema}`, as DMCR Web saves them (`fixtures/zero-downtime`, made by `fixtures/make-zero-downtime.js`), on two environments with different schemas: test = `zp_st`, prod = `zp`. Every object lands in the environment's own schema, the dual-write sync triggers work there, `verify all` passes, the `danger_` contracts run as `manual-script` output with no `${...}` left, and `revert to` brings prod back to its original columns.
 
 - **hardening** — what a change folder or file must never do to the machine or database running DMCR:

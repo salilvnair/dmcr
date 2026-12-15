@@ -25,10 +25,10 @@ const text = page => page.evaluate(() => document.body.innerText);
   if (!(await text(page)).includes('6 of 6 done')) throw new Error('setup did not finish');
 
   await tab(page, 'Releases');
-  await btn(page, 'New release').click({ force: true }); await sleep(800);
+  await btn(page, 'New').click({ force: true }); await sleep(400); await page.getByText('Release', { exact: true }).last().click(); await sleep(800);
   await page.getByPlaceholder('Release id').fill('2026-12-01'); await page.getByPlaceholder('Release name').fill('December release');
   await btn(page, 'Save').click({ force: true }); await sleep(3000);
-  await btn(page, 'New project').click({ force: true }); await sleep(1000);
+  await btn(page, 'New').click({ force: true }); await sleep(400); await page.getByText('Project', { exact: true }).last().click(); await sleep(1000);
   await page.getByPlaceholder('Project id').fill('LOYALTY'); await page.getByPlaceholder('Project name').fill('Loyalty points');
   await btn(page, 'Save').click({ force: true }); await sleep(3000);
   if (!(await text(page)).includes('Loyalty points')) throw new Error('project not created');

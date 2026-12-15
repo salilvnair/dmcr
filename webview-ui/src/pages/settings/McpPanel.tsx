@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import {
-  BookOpenIcon, ButtonView, CheckIcon, CloseIcon, CodeIcon, DatabaseTableIcon, IconButtonView, PlusIcon, RefreshIcon,
+  BookOpenIcon, ButtonView, CodeIcon, DuplicateIcon, RenameIcon, DatabaseTableIcon, IconButtonView, PlusIcon, RefreshIcon,
   RestartIcon, SaveIcon, SelectInputView, SettingsIcon, TrashIcon, WrenchToolIcon,
 } from '@salilvnair/dui';
 import './DmcrConfigPanel.css';
 import { postMsg } from '../../vscode';
-import { McpIcon } from './icons';
+import { SideRail, RailHead } from '../../components/SideRail';
 
 /* ── Types ── */
 type McpTransport = 'STDIO' | 'HTTP' | 'SSE';
@@ -93,7 +93,7 @@ export function McpPanel() {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<McpForm | null>(null);
   const [busy, setBusy] = useState(false);
-  const [toolsFor, setToolsFor] = useState<string | null>(null);
+  const [selected, setSelected] = useState('');
   const [toolsByServer, setToolsByServer] = useState<Record<string, McpTool[] | null>>({});
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [restartingId, setRestartingId] = useState<string | null>(null);
@@ -107,7 +107,7 @@ export function McpPanel() {
   useEffect(() => {
     if (!dupOpen) return;
     const d = servers.find(x => x.id === dupOpen);
-    if (d) { setEditing(configToForm(d)); setError(null); setDupOpen(''); }
+    if (d) { setSelected(d.id); setEditing(configToForm(d)); setError(null); setDupOpen(''); }
   }, [dupOpen, servers]);
   useEffect(() => {
     const h = (e: MessageEvent) => {
@@ -217,12 +217,6 @@ export function McpPanel() {
     setPendingDelete(null);
   }
 
-  async function handleShowTools(id: string) {
-    if (toolsFor === id) { setToolsFor(null); return; }
-    setToolsFor(id);
-    if (!toolsByServer[id]) postMsg({ type: 'getMcpTools', payload: { id } });
-  }
-
   function up<K extends keyof McpForm>(k: K, v: McpForm[K]) {
     setEditing(prev => prev ? { ...prev, [k]: v } : prev);
   }
@@ -230,190 +224,89 @@ export function McpPanel() {
   // the Python program does not start on this computer: DMCR's built-in server does its work
   const progStandIn = servers.filter(s => s.managed && !s.customized).map(s => dbValidation[s.id]?.standIn).find(Boolean);
 
+  const own = servers.filter(s => !s.managed), auto = servers.filter(s => s.managed);
+  const cur = servers.find(s => s.id === selected) ?? auto[0] ?? own[0];
+  const stateOf = (s: McpServer) => {
+    const t = toolsByServer[s.id];
+    return connectingIds.has(s.id) || restartingId === s.id ? 'busy' as const : t === undefined ? undefined : t === null ? 'off' as const : 'on' as const;
+  };
+  const builtIn = (s: McpServer) => s.command === BUILTIN || !!dbValidation[s.id]?.standIn;
+  const endpoint = (s: McpServer) => (s.transport === 'STDIO' ? `${s.command || '?'} ${Array.isArray(s.args) ? s.args.join(' ') : (s.args || '')}` : s.url || '?');
+  const item = (s: McpServer) => ({ id: s.id, icon: s.category === 'database' ? <DatabaseTableIcon size={16} /> : s.category === 'docs' ? <BookOpenIcon size={16} /> : s.category === 'code' ? <CodeIcon size={16} /> : <SettingsIcon size={16} />,
+    title: s.name || s.id, desc: { on: 'Connected', off: 'Not reachable', busy: 'Connecting' }[stateOf(s) ?? 'busy'] + (s.managed ? (builtIn(s) ? ', built-in' : '') : `, ${s.category ?? 'general'}`), dot: stateOf(s), tag: s.customized ? 'edited' : s.sameDbAs ? 'copy' : undefined });
+  const details = (s: McpServer) => {
+    const tools = toolsByServer[s.id], st = stateOf(s), v = dbValidation[s.id];
+    return (
+      <>
+        <RailHead title={s.name || s.id}
+          desc={s.managed ? `Made and kept by DMCR from your ${s.envName ?? ''} environment` : s.description || 'A server you added'}
+          right={<>
+            <ButtonView variant="secondary" iconLeft={restartingId === s.id ? undefined : <RestartIcon size={12} />} loading={restartingId === s.id} disabled={restartingId === s.id} label={restartingId === s.id ? 'Restarting…' : 'Restart'}
+              onClick={() => { setRestartingId(s.id); setToolsByServer(prev => ({ ...prev, [s.id]: null })); postMsg({ type: 'restartMcpServer', payload: { id: s.id } }); }} />
+            <ButtonView variant="secondary" iconLeft={<RenameIcon size={12} />} label="Edit" onClick={() => { setEditing(configToForm(s)); setError(null); }} />
+            <ButtonView variant="ghost" iconLeft={<DuplicateIcon size={12} />} label="Duplicate" title="Make a copy (same command, settings and secrets) to change" onClick={() => postMsg({ type: 'duplicateMcpServer', payload: { id: s.id } })} />
+            <IconButtonView size="md" variant="ghost" icon={<TrashIcon size={14} />} tooltip="Delete server" aria-label="Delete server" color="var(--dm-c-f87171)" onClick={() => handleDelete(s.id)} />
+          </>} />
+        <div className="mcp2">
+          {error && <div className="bs-mcp-error">{error}</div>}
+          {!s.managed && s.sameDbAs && <div className="mcp2-note">Same database as the {s.sameDbAs} server DMCR keeps. This copy can be deleted.</div>}
+          {v && !v.compliant && <div className="mcp2-note">{v.error ?? `Some tools DMCR uses are missing: ${v.missing.join(', ')}`}</div>}
+          <div className="mcp2-kv">
+            <div><small>Status</small><b className={`mcp2-${st ?? 'busy'}`}>{{ on: 'Connected', off: 'Not reachable', busy: 'Connecting' }[st ?? 'busy']}</b></div>
+            <div><small>Program</small><b>{builtIn(s) ? 'Built into DMCR' : s.transport === 'STDIO' ? 'Your own program' : 'Over the network'}</b></div>
+            {s.category === 'database' && <div title="The Assistant can only call tools that read"><small>Access</small><b>Read only</b></div>}
+            <div><small>Type</small><b>{`${s.category === 'database' ? 'Database' : s.category ?? 'general'}, ${(s.transport || 'STDIO').toLowerCase()}`}</b></div>
+            {s.category === 'database' && <div><small>Works with DMCR</small><b>{validatingId === s.id || !v ? 'Checking' : v.compliant ? 'Yes' : 'Not fully'}</b></div>}
+          </div>
+          {!builtIn(s) && <code className="mcp2-cmd">{endpoint(s)}</code>}
+          <h4>What the Assistant can ask it</h4>
+          {tools == null ? <div className="bs-hint">{st === 'off' ? 'The server did not answer. Restart it, or check its settings.' : 'Reading its tools…'}</div>
+            : tools.length === 0 ? <div className="bs-hint">It offers no tools.</div>
+            : <div className="mcp2-tools">{tools.map(t => <div key={t.name}><WrenchToolIcon size={13} /><span><b>{t.name}</b>{t.description && <small>{t.description}</small>}</span></div>)}</div>}
+          {s.managed && <>
+            <h4>Program for the database servers</h4>
+            {progEdit ? (
+              <div className="mcp-auto-edit">
+                <input className="bs-custom-provider-input" value={progEdit.command} onChange={e => setProgEdit({ ...progEdit, command: e.target.value })} placeholder="python.exe of the pgsql_mcp venv" />
+                <input className="bs-custom-provider-input" value={progEdit.args} onChange={e => setProgEdit({ ...progEdit, args: e.target.value })} placeholder="-m app_mcp.server" />
+                <ButtonView variant="primary" label="Save" disabled={!progEdit.command.trim()}
+                  onClick={() => postMsg({ type: 'saveDbMcpProgram', payload: { command: progEdit.command, args: progEdit.args.split(/\s+/).filter(Boolean) } })} />
+                {dbProg?.command !== BUILTIN && <ButtonView variant="ghost" label="Use built-in" title="DMCR's own server: no Python, nothing to install"
+                  onClick={() => postMsg({ type: 'saveDbMcpProgram', payload: { command: BUILTIN, args: [] } })} />}
+                <ButtonView variant="ghost" label="Cancel" onClick={() => setProgEdit(null)} />
+              </div>
+            ) : (
+              <div className="mcp-auto-prog">
+                <span className="mcp-auto-label">Program</span>
+                {!dbProg || dbProg.command === BUILTIN || progStandIn
+                  ? <b className="mcp-auto-builtin">Built into DMCR</b>
+                  : <code>{`${dbProg.command} ${dbProg.args.join(' ')}`}</code>}
+                {progStandIn
+                  ? <span className="mcp-auto-note" title={progStandIn}>The Python server did not start, so DMCR uses its own.</span>
+                  : (!dbProg || dbProg.command === BUILTIN) && <span className="mcp-auto-note">No Python, nothing to install.</span>}
+                <ButtonView variant="ghost" label="Change" title="Run the Python server (pgsql_mcp) instead"
+                  onClick={() => setProgEdit(dbProg && dbProg.command !== BUILTIN ? { command: dbProg.command, args: dbProg.args.join(' ') } : { command: '', args: '-m app_mcp.server' })} />
+              </div>
+            )}
+              </>}
+        </div>
+      </>
+    );
+  };
+
   return (
-    <div className="bs-mcp-panel">
-      <div className="bs-mcp-panel-head">
-        <McpIcon className="bs-ico-sm" />
-        <h3 className="bs-settings-h3">MCP Servers</h3>
-        <div className="bs-mcp-panel-actions">
-          <IconButtonView size="md"
-            variant="ghost"
-            icon={<RefreshIcon size={14} className={`bs-refresh-glyph${loading ? ' is-spinning' : ''}`} />}
-            tooltip="Refresh list"
-            onClick={refresh}
-            disabled={loading}
-          />
-          <ButtonView
-            variant="ghost"
-            iconLeft={<RestartIcon size={12} />}
-            label="Restore defaults"
-            title="Bring back DMCR's server for every DMCR Config environment (deleted or edited ones too)"
-            onClick={() => postMsg({ type: 'restoreDefaultMcpServers' })}
-          />
-          <ButtonView
-            variant="accent"
-            iconLeft={<PlusIcon size={13} />}
-            label="Add server"
-            onClick={() => { setEditing({ ...MCP_EMPTY }); setError(null); }}
-          />
-        </div>
-      </div>
-
-      {error && <div className="bs-mcp-error">{error}</div>}
-
-      {servers.length === 0 && !loading && !editing && (
-        <div className="bs-hint">
-          No MCP servers configured yet. Click <b>Add server</b> to connect one.
-          (stdio spawns a subprocess like <code>npx -y @modelcontextprotocol/server-filesystem /tmp</code>,
-          HTTP hits a JSON-RPC endpoint.)
-        </div>
-      )}
-
-      <div className="mcp-auto">
-        <div className="mcp-auto-head">
-          <b>Database servers from DMCR Config</b>
-          <span>One per environment, made and kept by DMCR: add or remove an environment in DMCR Config and its server follows. Add a server below only for something else.</span>
-        </div>
-        {progEdit ? (
-          <div className="mcp-auto-edit">
-            <input className="bs-custom-provider-input" value={progEdit.command} onChange={e => setProgEdit({ ...progEdit, command: e.target.value })} placeholder="python.exe of the pgsql_mcp venv" />
-            <input className="bs-custom-provider-input" value={progEdit.args} onChange={e => setProgEdit({ ...progEdit, args: e.target.value })} placeholder="-m app_mcp.server" />
-            <ButtonView variant="primary" label="Save" disabled={!progEdit.command.trim()}
-              onClick={() => postMsg({ type: 'saveDbMcpProgram', payload: { command: progEdit.command, args: progEdit.args.split(/\s+/).filter(Boolean) } })} />
-            {dbProg?.command !== BUILTIN && <ButtonView variant="ghost" label="Use built-in" title="DMCR's own server: no Python, nothing to install"
-              onClick={() => postMsg({ type: 'saveDbMcpProgram', payload: { command: BUILTIN, args: [] } })} />}
-            <ButtonView variant="ghost" label="Cancel" onClick={() => setProgEdit(null)} />
-          </div>
-        ) : (
-          <div className="mcp-auto-prog">
-            <span className="mcp-auto-label">Program</span>
-            {!dbProg || dbProg.command === BUILTIN || progStandIn
-              ? <b className="mcp-auto-builtin">Built into DMCR</b>
-              : <code>{`${dbProg.command} ${dbProg.args.join(' ')}`}</code>}
-            {progStandIn
-              ? <span className="mcp-auto-note" title={progStandIn}>The Python server did not start, so DMCR uses its own.</span>
-              : (!dbProg || dbProg.command === BUILTIN) && <span className="mcp-auto-note">No Python, nothing to install.</span>}
-            <ButtonView variant="ghost" label="Change" title="Run the Python server (pgsql_mcp) instead"
-              onClick={() => setProgEdit(dbProg && dbProg.command !== BUILTIN ? { command: dbProg.command, args: dbProg.args.join(' ') } : { command: '', args: '-m app_mcp.server' })} />
-          </div>
-        )}
-      </div>
-
-      <ul className="bs-mcp-list">
-        {[...servers].sort((a, b) => Number(!!b.managed) - Number(!!a.managed)).map(s => {
-          const tools = toolsByServer[s.id];
-          const isConnecting = connectingIds.has(s.id) || restartingId === s.id;
-          const connStatus = isConnecting ? 'connecting' : tools === undefined ? 'unknown' : tools === null ? 'error' : 'connected';
-          return (
-            <li key={s.id} className="bs-mcp-row">
-              <div className="bs-mcp-row-main">
-                <div className="bs-mcp-row-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  {connStatus === 'connecting' ? (
-                    <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', border: '1.5px solid var(--dm-c-6366f1)', borderTopColor: 'transparent', animation: 'spin 0.7s linear infinite', flexShrink: 0 }} title="Connecting…" />
-                  ) : connStatus === 'connected' ? (
-                    <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: 'var(--dm-c-22c55e)', flexShrink: 0 }} title={`Connected — ${(tools as McpTool[]).length} tool${(tools as McpTool[]).length !== 1 ? 's' : ''}`} />
-                  ) : connStatus === 'error' ? (
-                    <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: 'var(--dm-c-ef4444)', flexShrink: 0 }} title="Server not reachable" />
-                  ) : null}
-                  {s.name || s.id}
-                  {s.managed && <span className="mcp-tag mcp-tag--auto" title={s.customized ? 'Made by DMCR from DMCR Config, then edited: DMCR keeps your edits (Restore defaults resets it)' : 'Made by DMCR from Settings > DMCR Config; it follows the environment'}>{s.customized ? 'auto · edited' : 'auto'}</span>}
-                  {!s.managed && s.sameDbAs && <span className="mcp-tag mcp-tag--copy" title={`Same database as the ${s.sameDbAs} server DMCR keeps: this copy can be deleted`}>copy</span>}
-                </div>
-                <div className="bs-mcp-row-meta">
-                  <span className="bs-mcp-badge bs-mcp-badge--transport">{(s.transport || 'STDIO').toLowerCase()}</span>
-                  {s.category && s.category !== 'general' && (
-                    <span className={`bs-mcp-badge bs-mcp-badge--${s.category}`}>
-                      {s.category}
-                    </span>
-                  )}
-                  {s.category === 'database' && validatingId === s.id && (
-                    <span className="bs-mcp-badge bs-mcp-badge--validating">Validating…</span>
-                  )}
-                  {s.category === 'database' && dbValidation[s.id] && !validatingId && (
-                    dbValidation[s.id].compliant ? (
-                      <span className="bs-mcp-badge bs-mcp-badge--compliant" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}><CheckIcon size={10} />Compliant</span>
-                    ) : (
-                      <span className="bs-mcp-badge bs-mcp-badge--noncompliant" title={dbValidation[s.id].error ?? `Missing: ${dbValidation[s.id].missing.join(', ')}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}><CloseIcon size={10} />{dbValidation[s.id].error ? 'Not running' : 'Non-compliant'}</span>
-                    )
-                  )}
-                  {dbValidation[s.id]?.standIn && (
-                    <span className="bs-mcp-badge" title={`Its own program did not start, so DMCR's built-in server answers. ${dbValidation[s.id].standIn}`}>Built-in</span>
-                  )}
-                  <code className="bs-mcp-row-endpoint">
-                    {s.command === BUILTIN ? 'Built into DMCR' : s.transport === 'STDIO'
-                      ? `${s.command || '?'} ${Array.isArray(s.args) ? s.args.join(' ') : (s.args || '')}`
-                      : s.url || '?'}
-                  </code>
-                </div>
-              </div>
-              <div className="bs-mcp-row-actions">
-                <ButtonView
-                  variant="ghost"
-                  iconLeft={<WrenchToolIcon size={12} />}
-                  label={toolsFor === s.id ? 'Hide tools' : 'Tools'}
-                  onClick={() => handleShowTools(s.id)}
-                />
-                <ButtonView
-                  variant="ghost"
-                  iconLeft={restartingId === s.id ? undefined : <RestartIcon size={12} />}
-                  loading={restartingId === s.id}
-                  label={restartingId === s.id ? 'Restarting…' : 'Restart'}
-                  title="Restart server process (pick up app_mcp.yml changes)"
-                  disabled={restartingId === s.id}
-                  onClick={() => {
-                    setRestartingId(s.id);
-                    setToolsByServer(prev => ({ ...prev, [s.id]: null }));
-                    postMsg({ type: 'restartMcpServer', payload: { id: s.id } });
-                  }}
-                />
-                {<>
-                <ButtonView variant="ghost" label="Edit" onClick={() => { setEditing(configToForm(s)); setError(null); }} />
-                <ButtonView variant="ghost" label="Duplicate" title="Make a copy (same command, settings and secrets) to change" onClick={() => postMsg({ type: 'duplicateMcpServer', payload: { id: s.id } })} />
-                <IconButtonView size="md"
-                  variant="ghost"
-                  icon={<TrashIcon size={14} />}
-                  tooltip="Delete server"
-                  color="var(--dm-c-f87171)"
-                  onClick={() => handleDelete(s.id)}
-                />
-                </>}
-              </div>
-              {toolsFor === s.id && (
-                <div className="bs-mcp-tools">
-                  {tools == null ? (
-                    <div className="bs-hint">Loading tools…</div>
-                  ) : tools.length === 0 ? (
-                    <div className="bs-hint">No tools advertised (or server not reachable).</div>
-                  ) : (
-                    <ul className="bs-mcp-tools-list" style={{listStyle: 'none', padding: 0, margin: '8px 0 0 0'}}>
-                      {tools.map(t => (
-                        <li key={t.name} style={{display: 'flex', alignItems: 'center', padding: '3px 0', gap: '8px'}}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" style={{flexShrink: 0}}>
-                            <path d="M14.187 8.096L15 5.25L15.813 8.096C16.072 8.965 16.535 9.758 17.163 10.408C17.792 11.059 18.567 11.547 19.424 11.833L22.25 12.75L19.424 13.667C18.567 13.953 17.792 14.441 17.163 15.092C16.535 15.742 16.072 16.535 15.813 17.404L15 20.25L14.187 17.404C13.928 16.535 13.465 15.742 12.837 15.092C12.208 14.441 11.433 13.953 10.576 13.667L7.75 12.75L10.576 11.833C11.433 11.547 12.208 11.059 12.837 10.408C13.465 9.758 13.928 8.965 14.187 8.096Z" fill="url(#mcpToolGrad)"/>
-                            <path d="M6 3L6.482 4.627C6.636 5.145 6.917 5.614 7.299 5.993C7.682 6.372 8.154 6.647 8.673 6.791L10.25 7.25L8.673 7.709C8.154 7.853 7.682 8.128 7.299 8.507C6.917 8.886 6.636 9.355 6.482 9.873L6 11.5L5.518 9.873C5.364 9.355 5.083 8.886 4.701 8.507C4.318 8.128 3.846 7.853 3.327 7.709L1.75 7.25L3.327 6.791C3.846 6.647 4.318 6.372 4.701 5.993C5.083 5.614 5.364 5.145 5.518 4.627L6 3Z" fill="url(#mcpToolGrad2)"/>
-                            <defs>
-                              <linearGradient id="mcpToolGrad" x1="7.75" y1="5.25" x2="22.25" y2="20.25"><stop offset="0%" stopColor="var(--dm-c-a78bfa)"/><stop offset="100%" stopColor="var(--dm-c-38bdf8)"/></linearGradient>
-                              <linearGradient id="mcpToolGrad2" x1="1.75" y1="3" x2="10.25" y2="11.5"><stop offset="0%" stopColor="var(--dm-c-c4b5fd)"/><stop offset="100%" stopColor="var(--dm-c-67e8f9)"/></linearGradient>
-                            </defs>
-                          </svg>
-                          <code style={{fontWeight: 600, whiteSpace: 'nowrap'}}>{t.name}</code>
-                          {t.description && <span style={{
-                            color: 'var(--vscode-descriptionForeground, var(--dm-c-888888))',
-                            fontFamily: "'Segoe UI', 'Inter', 'SF Pro Text', system-ui, sans-serif",
-                            fontSize: '12.5px',
-                            fontStyle: 'italic',
-                            letterSpacing: '0.2px',
-                          }}>{t.description}</span>}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+    <div className="bs-mcp-panel mcp2-full">
+      <SideRail label="MCP servers" value={editing ? editing.id : cur?.id ?? ''} onPick={id => { setSelected(id); setEditing(null); setError(null); }}
+        top={<div className="mcp2-top"><h3 className="bs-settings-h3">MCP Servers</h3>
+          <IconButtonView size="md" variant="ghost" icon={<RefreshIcon size={14} className={`bs-refresh-glyph${loading ? ' is-spinning' : ''}`} />} tooltip="Read the list again" aria-label="Read the list again" onClick={refresh} disabled={loading} /></div>}
+        groups={[
+          { title: 'From DMCR Config', items: auto.map(item), foot: <div className="mcp2-foot">{!auto.length && <span>Add a database in DMCR Config and its server shows here.</span>}
+            <ButtonView variant="ghost" iconLeft={<RestartIcon size={12} />} label="Restore defaults" title="Bring back DMCR's server for every DMCR Config environment (deleted or edited ones too)" onClick={() => postMsg({ type: 'restoreDefaultMcpServers' })} /></div> },
+          { title: 'Your own', items: own.map(item), foot: <div className="mcp2-foot">{!own.length && <span>Documentation, code or files: anything else the Assistant should be able to read.</span>}
+            <ButtonView variant="secondary" iconLeft={<PlusIcon size={13} />} label="Add server" onClick={() => { setEditing({ ...MCP_EMPTY }); setError(null); }} /></div> },
+        ]}>
+      {!editing && (cur ? details(cur) : <RailHead title="No servers yet" desc={loading ? 'Reading the list…' : 'Add a database in DMCR Config, or a server of your own.'} />)}
+      {editing && error && <div className="mcp2"><div className="bs-mcp-error">{error}</div></div>}
 
       {editing && (
         <div className="bs-mcp-form">
@@ -524,6 +417,8 @@ export function McpPanel() {
           </div>
         </div>
       )}
+
+      </SideRail>
 
       {pendingDelete && (
         <div className="bs-mcp-confirm-overlay">

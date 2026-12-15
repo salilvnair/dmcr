@@ -45,8 +45,9 @@ export function ListToolbar({ query, onQuery, filters, filter, onFilter, shown, 
  * The rows of one page, and the page footer (rows per page, "1–25 of 640", page numbers). Back to page 1 when
  * `resetKey` (the search and filters) changes. Up to `threshold` rows: every row, no footer.
  */
-export function usePager<T>(items: T[], resetKey: string, threshold?: number): { rows: T[]; pager: ReactNode } {
-  const defaultSize = usePageSize();
+/** pageSize: this list's own rows per page instead of the one in Settings */
+export function usePager<T>(items: T[], resetKey: string, threshold?: number, pageSize?: number): { rows: T[]; pager: ReactNode } {
+  const settingsSize = usePageSize(), defaultSize = pageSize ?? settingsSize;
   const [page, setPage] = useState(1);
   // this list's size: the Settings default until you pick another in its footer (a new default resets it)
   const [size, setSize] = useState(defaultSize);

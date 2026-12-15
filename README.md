@@ -110,7 +110,7 @@ The panel is a row of tabs.
 |---|---|
 | **Home** | Where you start |
 | **DDL** | Schema Builder: ALTER TABLE, CREATE TABLE, sequences and role grants |
-| **DML** | Insert Rows: seed data with idempotent ON CONFLICT handling |
+| **DML** | Insert, update or delete rows, and copy the rows one environment has and another does not |
 | **Freeform** | Any SQL: AI writes deploy, verify and revert |
 | **Manual** | Write deploy, verify and revert yourself. No AI: DMCR only test-runs them |
 | **Diff** | Compare two schemas and write change SQL for every structural difference |
@@ -256,11 +256,18 @@ the uniqueness key. For functions, give the signature and the return shape.
 A **release** holds projects, and each change belongs to a project. Releases
 are saved to `releases.json` in the repository, and DMCR commits it for you.
 
-- **Deploy by project.** A deploy runs only the changes of the projects you
-  pick.
-- **Never to production.** A change can be marked to stay where it is. A
-  deploy to prod lists it as `NOT FOR PROD` and skips it, and a change that
-  requires it is refused on prod.
+The tab is a table: every release, project and change is a row, and every
+environment is a column that shows what is deployed there.
+
+- **Deploy what you point at.** A release, a project, one change or the ones
+  you tick, to the environment whose button you press. The popup shows the
+  list first, then each change as it is applied.
+- **Test only.** A release, a project or a change can stop at test, or at any
+  other environment. Every deploy past it skips it and says why, and a change
+  that requires it is refused there.
+- **Archive.** A finished release archives itself 30 days after its date. You
+  can change the days or turn it off in **Settings → General**.
+- **Delete a release.** Its projects, changes and commits are kept.
 - **Drop a change.** The folder stays in the repository, and deploy skips it in
   every environment until you restore it.
 - **Sign-off.** An environment can require a DBA sign-off per change

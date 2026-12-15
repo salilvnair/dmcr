@@ -35,7 +35,7 @@ shopt -s assoc_expand_once 2>/dev/null || true
 # The caller's stderr, for errors a function must show even when its caller silences it (2>/dev/null)
 exec 7>&2
 
-DMCR_VERSION="1.2.2"
+DMCR_VERSION="1.3.0"
 # BASH_SOURCE[0] is always set when bash 4+ executes this file
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -2286,19 +2286,24 @@ sub info {
              requires => join(',', grep { defined && !ref } @{ ref $m->{requires} eq 'ARRAY' ? $m->{requires} : [] }),
              tags => join("\x1e", map { s/[\x1e\x1f\r\n\t]/ /gr } grep { defined && !ref && length } @{ ref $m->{tags} eq 'ARRAY' ? $m->{tags} : [] }),
              danger => ($id =~ /(^|_)danger_/i ? 1 : 0));
+    my ($limp, $limr);
     $i{kind} = kind_of(rd("$dir/$id/deploy.sql")) unless length $i{kind};
     if (lc fld($m, 'status') eq 'dropped') { my $w = fld($m, 'dropped_reason'); $i{dropped} = 1; $i{reason} = 'change not going' . (length $w ? ": $w" : ''); }
     if (length $i{project} && $proj{lc $i{project}}) {
-        my $p = $proj{lc $i{project}};
+        my $p = $limp = $proj{lc $i{project}};
         $i{project} = fld($p, 'id'); $i{ptype} = lc fld($p, 'type'); $i{release} = fld($p, 'release');
-        if (length $i{release} && $rel{lc $i{release}}) { my $r = $rel{lc $i{release}}; $i{release} = fld($r, 'id'); $i{rname} = fld($r, 'name'); $i{rdate} = fld($r, 'date'); }
+        if (length $i{release} && $rel{lc $i{release}}) { my $r = $limr = $rel{lc $i{release}}; $i{release} = fld($r, 'id'); $i{rname} = fld($r, 'name'); $i{rdate} = fld($r, 'date'); }
         if (!$i{dropped} && lc fld($p, 'status') eq 'dropped') { my $w = fld($p, 'dropped_reason'); $i{dropped} = 1; $i{reason} = "project $i{project} not going" . (length $w ? ": $w" : ''); }
     }
-    # "environments": the only ones it may go to; anywhere else deploys skip it (like dropped, but only here)
-    my @envs = grep { defined && !ref && length } @{ ref $m->{environments} eq 'ARRAY' ? $m->{environments} : [] };
+    # "environments" (in meta.json, or on its project or release in releases.json: test only): the only ones it may go
+    # to; anywhere else deploys skip it (like dropped, but only here). All three apply: the narrowest wins
     $i{elsewhere} = 0;
-    if (@envs && length $curenv && !(grep { lc $_ eq lc $curenv } @envs) && !$i{dropped}) {
-        $i{elsewhere} = 1; $i{dropped} = 1; $i{reason} = 'only for ' . join(', ', @envs) . ", not $curenv";
+    for my $lim ([$m, ''], [$limp, " (project $i{project})"], [$limr, " (release $i{release})"]) {
+        last if $i{dropped} || !length $curenv;
+        next unless ref $lim->[0] eq 'HASH' && ref $lim->[0]{environments} eq 'ARRAY';
+        my @envs = grep { length } map { s/^\s+|\s+$//gr } grep { defined && !ref } @{ $lim->[0]{environments} };
+        next if !@envs || grep { lc $_ eq lc $curenv } @envs;
+        $i{elsewhere} = 1; $i{dropped} = 1; $i{reason} = 'only for ' . join(', ', @envs) . $lim->[1] . ", not $curenv";
     }
     return \%i;
 }
@@ -2600,12 +2605,14 @@ assert_no_conflicts() {
     exit 1
 }
 
-SCOPE_CHANGES="" SCOPE_DEPLOYS=""   # revert <deployment id>: the changes those deployments applied (still applied)
+# deploy --only: these changes; revert <deployment id>: the changes those deployments applied (still applied)
+SCOPE_CHANGES="" SCOPE_DEPLOYS=""
 scope_active() { [[ -n "$SCOPE_RELEASE" || -n "$SCOPE_PROJECTS" || -n "$SCOPE_KINDS" || -n "$SCOPE_CHANGES" ]]; }
 
 format_scope() {
     local parts=()
     if [[ "$SCOPE_DEPLOYS" == *,* ]]; then parts+=("deployments ${SCOPE_DEPLOYS//,/ }"); elif [[ -n "$SCOPE_DEPLOYS" ]]; then parts+=("deployment $SCOPE_DEPLOYS"); fi
+    [[ -n "$SCOPE_CHANGES" && -z "$SCOPE_DEPLOYS" ]] && parts+=("only ${SCOPE_CHANGES//,/ }")
     if [[ "$SCOPE_RELEASE" == *,* ]]; then parts+=("releases ${SCOPE_RELEASE//,/ }"); elif [[ -n "$SCOPE_RELEASE" ]]; then parts+=("release $SCOPE_RELEASE"); fi
     [[ -n "$SCOPE_PROJECTS" ]] && parts+=("project $SCOPE_PROJECTS")
     [[ -n "$SCOPE_KINDS" ]] && parts+=("kind $SCOPE_KINDS")
@@ -3777,6 +3784,7 @@ show_help() {
     printf "${y}    release show <id>     ${gr}  Every change of a release: project, kind, requested by, created by, status.${r}\n"
     printf "${y}    deploy --release <id> ${gr}  Deploy only that release's changes (dropped changes are always skipped).${r}\n"
     printf "${y}    deploy --project <id> ${gr}  Deploy only that project's changes (comma-separate several).${r}\n"
+    printf "${y}    deploy --only <id,id> ${gr}  Deploy exactly these changes; one they require must be applied already or be in the list.${r}\n"
     printf "\n"
     printf "${g}  INSPECT COMMANDS${r}\n"
     printf "${y}    history               ${gr}  Show applied changes with timestamps, checksums.${r}\n"
@@ -3832,7 +3840,7 @@ main() {
     local dry_run=0
     local json_out=0
     local deploy_to=""
-    local test_only=""
+    local test_only="" only_given=0
     local allow_prod=0
     local config_path="${DMCR_CONFIG:-${SCRIPT_DIR}/dmcr.cfg}"
     local env_override=""
@@ -3868,7 +3876,7 @@ main() {
             --only)
                 i=$((i+1))
                 [[ $i -gt $# ]] && { log_error "Missing value for --only"; exit 1; }
-                test_only="${!i}"
+                test_only="${!i}"; only_given=1
                 ;;
             --env)
                 i=$((i+1))
@@ -3900,6 +3908,17 @@ main() {
     done
 
     command="${positional[0]:-help}"
+    # deploy --only: exactly these changes (a change they require must be applied already, or be in the list too)
+    if [[ "$command" == "deploy" && $only_given -eq 1 ]]; then
+        local oid only_list=()
+        IFS=',' read -r -a only_list <<< "$test_only"
+        for oid in "${only_list[@]+"${only_list[@]}"}"; do
+            oid="$(printf '%s' "$oid" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            [[ -n "$oid" ]] || continue
+            _csv_has "$SCOPE_CHANGES" "$oid" || SCOPE_CHANGES+="${SCOPE_CHANGES:+,}$oid"
+        done
+        [[ -n "$SCOPE_CHANGES" ]] || { log_error "Missing value for --only"; exit 1; }
+    fi
     arg1="${positional[1]:-}"
     arg2="${positional[2]:-}"
     arg3="${positional[3]:-}"
@@ -4135,6 +4154,12 @@ main() {
             # Release / project / kind scope; dropped changes are skipped with or without one
             resolve_scope
             load_change_infos
+            # --only: a name with no folder is a refusal, never "nothing to deploy"
+            local only_one
+            for only_one in ${SCOPE_CHANGES//,/ }; do
+                assert_change_id "$only_one"
+                [[ "$only_one" =~ ^[0-9]{3,}_ && -d "$CFG_CHANGES_DIR/$only_one" ]] || { log_error "--only names '$only_one', which is not a change folder in $CFG_CHANGES_DIR"; exit 1; }
+            done
             if scope_active; then
                 local in_count=0
                 for f in "${folders[@]+"${folders[@]}"}"; do in_scope "${f##*/}" && in_count=$((in_count+1)); done

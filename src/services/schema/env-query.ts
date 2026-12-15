@@ -107,7 +107,7 @@ export async function readTables(env: string, which: string): Promise<(TableInfo
 }
 
 export type UpdateKind = 'routine' | 'view' | 'sequence' | 'table';
-export type Updatable = { name: string; detail: string };
+export type Updatable = { name: string; detail: string; /** a table's columns, in order */ columns?: string };
 
 /** What there is to change in the environment's schema: functions and procedures, views, sequences or tables. */
 export async function listUpdatable(env: string, schema: string, kind: UpdateKind): Promise<Updatable[]> {
@@ -115,9 +115,9 @@ export async function listUpdatable(env: string, schema: string, kind: UpdateKin
   const r = await envRows(env, kind === 'routine'
     ? `SELECT p.proname AS name, pg_get_function_identity_arguments(p.oid) AS detail FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname = ${ns} AND p.prokind IN ('f', 'p') AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e') ORDER BY 1, 2`
-    : `SELECT c.relname AS name, '' AS detail FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    : `SELECT c.relname AS name, ${kind === 'table' ? `(SELECT count(*)::text || CASE WHEN count(*) = 1 THEN ' column' ELSE ' columns' END FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)` : `''`} AS detail, ${kind === 'table' ? `(SELECT string_agg(a.attname, ', ' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)` : `''`} AS cols FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE n.nspname = ${ns} AND c.relkind IN (${kind === 'view' ? "'v'" : kind === 'sequence' ? "'S'" : "'r', 'p'"}) AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e') ORDER BY 1`);
-  return r.rows.map(x => ({ name: String(x.name), detail: String(x.detail ?? '') }));
+  return r.rows.map(x => ({ name: String(x.name), detail: String(x.detail ?? ''), ...(x.cols ? { columns: String(x.cols) } : {}) }));
 }
 
 /** SQL to start from when changing that object: its current definition, or a statement with its current values. */

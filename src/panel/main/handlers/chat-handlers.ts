@@ -282,6 +282,17 @@ export async function handleChatMessage(ctx: HandlerContext, msg: Message): Prom
         return true;
       }
 
+      // ── "Copy the products rows from test to prod": compared on both databases, not guessed by the AI ──
+      if (!inputParams._dmcr_schema_picker && !inputParams.changeNameHint) {
+        const { answerCopyRequest } = await import('./copy-rows-handlers.js');
+        const copy = await answerCopyRequest(ctx, userText, text => webview.postMessage({ type: 'sseEvent', stage: 'VERBOSE', data: JSON.stringify({ verbose: { text: `${text}\u2026` } }) })).catch(() => null);
+        if (copy) {
+          webview.postMessage({ type: 'reply', msgId, text: JSON.stringify(copy) });
+          webview.postMessage({ type: 'sseEvent', stage: 'ENGINE_RETURN', data: '{}' });
+          return true;
+        }
+      }
+
       // ── Schema server picker response — user selected a server from the interactive card ──
       if (inputParams._dmcr_schema_picker) {
         const serverId: string = inputParams.serverId ?? '';

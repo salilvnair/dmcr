@@ -92,6 +92,9 @@
 .cm-sha--big { font-size: 12.5px; }
 .cm-ref { font: 700 9.5px/1 var(--font-mono, ui-monospace, monospace); padding: 3px 6px; border-radius: 99px; color: var(--dm-c-67e8f9); background: color-mix(in srgb, var(--dm-c-06b6d4) 13%, transparent); }
 .cm-ref--head { color: var(--dm-c-86efac); background: color-mix(in srgb, var(--dm-c-22c55e) 14%, transparent); }
+.cm-author, .cm-when { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cm-when { flex: none; }
+.cm-ref { white-space: nowrap; flex: none; }
 .cm-author { font-size: 11px; font-weight: 600; color: var(--dm-c-c4b5fd); }
 .cm-when { font-size: 11px; color: var(--dm-c-67e8f9); }
 .cm-delta { display: inline-flex; gap: 5px; font: 700 10.5px/1 var(--font-mono, ui-monospace, monospace); }

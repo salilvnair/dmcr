@@ -22,6 +22,7 @@ import {
   handleConfigMessage,
   handleReleaseMessage,
   handleImportMessage,
+  handleCopyRowsMessage,
 } from "./handlers";
 import type { HandlerContext, PanelState } from "./handlers";
 import { answerClipboardRead } from "../shared/clipboard";
@@ -196,6 +197,7 @@ export class DmcrPanel {
     if (await handleConfigMessage(ctx, msg)) return;
     if (await handleReleaseMessage(ctx, msg)) return;
     if (await handleImportMessage(ctx, msg)) return;
+    if (await handleCopyRowsMessage(ctx, msg)) return;
   }
 
   /* ── HTML bootstrap ── */

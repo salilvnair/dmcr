@@ -8,6 +8,8 @@ import * as path from "path";
 import type { HandlerContext, Message } from "./types";
 import { lintDeploySql } from "../../../services/lint/lock-lint";
 import { parseDmcrIni, cfgEnvList, cfgActiveEnv, cfgProduction } from "./types";
+import { effectivePromoteFrom } from './dmcr-cfg';
+import { cleanEnvs } from '../../../services/releases/env-limits';
 import { getUserCfgPath } from "../../../storage/runner-paths";
 import { compareChangeIds, isChangeFolder } from '../../../storage/change-order';
 import { describeCatalogChange } from '../../../services/releases/catalog-change';
@@ -15,9 +17,18 @@ import { describeCatalogChange } from '../../../services/releases/catalog-change
 export const PROJECT_TYPES = ['new', 'bugfix', 'cr', 'hotfix', 'other'] as const;
 export const CHANGE_KINDS = ['insert', 'update', 'delete', 'dml', 'ddl', 'function', 'type', 'other'] as const;
 
-export interface ReleaseEntry { id: string; name?: string; date?: string; status?: string; notes?: string; archived?: boolean; archived_at?: string; archived_auto?: boolean; keep_active?: boolean }
-export interface ProjectEntry { id: string; name?: string; type?: string; release?: string; status?: string; dropped_reason?: string; owner?: string }
-export interface ReleaseCatalog { releases: ReleaseEntry[]; projects: ProjectEntry[] }
+export interface ReleaseEntry { id: string; name?: string; date?: string; status?: string; notes?: string; archived?: boolean; archived_at?: string; archived_auto?: boolean; keep_active?: boolean; environments?: string[] }
+export interface ProjectEntry { id: string; name?: string; type?: string; release?: string; status?: string; dropped_reason?: string; owner?: string; environments?: string[] }
+/** Archive a finished release by itself, this many days after its date (Settings › General); shared by the team in releases.json */
+export interface AutoArchive { enabled: boolean; days: number; test_only: boolean }
+export interface ReleaseCatalog { releases: ReleaseEntry[]; projects: ProjectEntry[]; settings?: { auto_archive?: AutoArchive } }
+
+function cleanSettings(v: unknown): ReleaseCatalog['settings'] {
+  const a = (v as { auto_archive?: Partial<AutoArchive> } | undefined)?.auto_archive;
+  if (!a || typeof a !== 'object') return undefined;
+  const days = Number(a.days);
+  return { auto_archive: { enabled: a.enabled !== false, days: Number.isFinite(days) ? Math.min(365, Math.max(0, Math.round(days))) : 30, test_only: a.test_only !== false } };
+}
 
 /** Fields of meta.json the Releases page edits; everything else in the file is kept as is. */
 const META_FIELDS = ['project', 'kind', 'requested_by', 'ticket', 'created_by', 'created_at', 'status', 'dropped_reason', 'environments'] as const;
@@ -72,10 +83,11 @@ function readCatalog(dir: string): { catalog: ReleaseCatalog | null; error?: str
   const file = path.join(dir, 'releases.json');
   if (!fs.existsSync(file)) return { catalog: null };
   try {
-    const raw = readJson(file) as { releases?: unknown; projects?: unknown };
+    const raw = readJson(file) as { releases?: unknown; projects?: unknown; settings?: unknown };
     const releases = (Array.isArray(raw.releases) ? raw.releases : []) as ReleaseEntry[];
     const projects = (Array.isArray(raw.projects) ? raw.projects : []) as ProjectEntry[];
-    return { catalog: { releases, projects } };
+    const settings = cleanSettings(raw.settings);
+    return { catalog: { releases, projects, ...(settings ? { settings } : {}) } };
   } catch (e) {
     return { catalog: null, error: e instanceof Error ? e.message : String(e) };
   }
@@ -104,12 +116,18 @@ function validateCatalog(c: ReleaseCatalog): string[] {
 }
 
 /** Environments from the runner's dmcr.cfg: the ones [envs] names lists (Settings > DMCR Config). */
-function cfgEnvs(): { envs: string[]; active: string; prodEnv: string } {
+function cfgEnvs(): { envs: string[]; active: string; prodEnv: string; promoteFrom: Record<string, string>; approvalEnvs: string[] } {
   const cfgPath = getUserCfgPath();
-  if (!cfgPath || !fs.existsSync(cfgPath)) return { envs: [], active: '', prodEnv: '' };
+  if (!cfgPath || !fs.existsSync(cfgPath)) return { envs: [], active: '', prodEnv: '', promoteFrom: {}, approvalEnvs: [] };
   const parsed = parseDmcrIni(fs.readFileSync(cfgPath, 'utf8'));
   // prodEnv: the production environment (Settings › Environments › Production, else read from the names); '' = none
-  return { envs: cfgEnvList(parsed).map(e => e.name), active: cfgActiveEnv(parsed), prodEnv: cfgProduction(parsed) };
+  const envs = cfgEnvList(parsed).map(e => e.name);
+  return {
+    envs, active: cfgActiveEnv(parsed), prodEnv: cfgProduction(parsed),
+    // promoteFrom: the environment a change must be on first (the runner refuses it otherwise); approvalEnvs: sign-off needed
+    promoteFrom: Object.fromEntries(envs.map(e => [e, effectivePromoteFrom(parsed, e)])),
+    approvalEnvs: envs.filter(e => (parsed[e]?.['approval'] ?? '').trim().toLowerCase() === 'required'),
+  };
 }
 
 /**
@@ -147,6 +165,7 @@ export async function buildReleaseData() {
           ticket: str(meta.ticket), status: str(meta.status).toLowerCase() === 'dropped' ? 'dropped' : 'active',
           dropped_reason: str(meta.dropped_reason), danger: /(^|_)danger_/i.test(id), metaError,
           environments: Array.isArray(meta.environments) ? meta.environments.map(e => String(e).trim()).filter(Boolean) : [],
+          requires: Array.isArray(meta.requires) ? meta.requires.map(r => String(r).trim()).filter(Boolean) : [],
           // lock / safety lint of deploy.sql (advisory)
           lint: lintDeploySql(deploySql),
         };
@@ -195,6 +214,14 @@ export async function handleReleaseMessage(ctx: HandlerContext, msg: Message): P
       return true;
     }
 
+    /* Settings › General: how finished releases archive; the releases and projects stay as the file has them */
+    case 'saveReleaseSettings': {
+      const { auto_archive, requestId } = (msg.payload ?? {}) as { auto_archive?: AutoArchive; requestId?: string };
+      const { catalog, error } = readCatalog(await changesDirAbs());
+      if (error) { await reply({ requestId, saveError: `releases.json could not be read: ${error}` }); return true; }
+      return handleReleaseMessage(ctx, { ...msg, type: 'saveReleaseCatalog', payload: { requestId, catalog: { releases: catalog?.releases ?? [], projects: catalog?.projects ?? [], settings: { auto_archive } } } } as Message);
+    }
+
     /* releases.json written whole: { catalog: { releases, projects } } */
     case 'saveReleaseCatalog': {
       // commit: a save the page made on its own (auto-archive) is committed and pushed with this message at once,
@@ -214,6 +241,9 @@ export async function handleReleaseMessage(ctx: HandlerContext, msg: Message): P
             if (r.archived) { o.archived = true; if (str(r.archived_at)) o.archived_at = str(r.archived_at); if (r.archived_auto) o.archived_auto = true; }
             // unarchived by hand: auto-archive leaves it in the active view
             else if (r.keep_active) o.keep_active = true;
+            // the only environments it may go to (test only); none = every one
+            const only = cleanEnvs(r.environments);
+            if (only) o.environments = only;
             return o;
           }),
           projects: catalog.projects.map(p => {
@@ -224,6 +254,8 @@ export async function handleReleaseMessage(ctx: HandlerContext, msg: Message): P
             o.status = str(p.status).toLowerCase() === 'dropped' ? 'dropped' : 'active';
             if (o.status === 'dropped' && str(p.dropped_reason)) o.dropped_reason = str(p.dropped_reason);
             if (str(p.owner)) o.owner = str(p.owner);
+            const only = cleanEnvs(p.environments);
+            if (only) o.environments = only;
             return o;
           }),
         };
@@ -233,6 +265,9 @@ export async function handleReleaseMessage(ctx: HandlerContext, msg: Message): P
         const file = path.join(dir, 'releases.json');
         let before: ReleaseCatalog | null = null;
         try { if (fs.existsSync(file)) before = JSON.parse(fs.readFileSync(file, 'utf8')) as ReleaseCatalog; } catch { /* unreadable: a new file */ }
+        // the settings kept with the releases (auto-archive): as given, else what the file had
+        const settings = cleanSettings(catalog.settings ?? before?.settings);
+        if (settings) clean.settings = settings;
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(file, JSON.stringify(clean, null, 2) + '\n', 'utf8');
         // every edit is committed (and pushed) at once: the other DBA and CI never deploy from an older plan

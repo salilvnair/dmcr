@@ -296,11 +296,12 @@ export async function handleGitMessage(ctx: HandlerContext, msg: Message): Promi
       try {
         const repo = await teamRepo();
         const main = await ts.mainBranch(repo, getTargetBranch());
-        const r = msg.type === 'gitPull' ? await ts.pull(repo)
-          : msg.type === 'gitPush' ? await ts.push(repo)
-          : msg.type === 'gitBringIn' ? await ts.bringIn(repo, main)
-          : msg.type === 'gitMergeInto' ? await ts.mergeInto(repo, main)
-          : await ts.finishMerge(repo);
+        const { oneAtATime } = await import('../../../services/git/one-at-a-time.js');
+        const r = await oneAtATime(() => (msg.type === 'gitPull' ? ts.pull(repo)
+          : msg.type === 'gitPush' ? ts.push(repo)
+          : msg.type === 'gitBringIn' ? ts.bringIn(repo, main)
+          : msg.type === 'gitMergeInto' ? ts.mergeInto(repo, main)
+          : ts.finishMerge(repo)));
         const verb = msg.type === 'gitPull' ? 'Pulled' : msg.type === 'gitBringIn' ? `Brought ${main} in, pushed` : msg.type === 'gitMergeInto' ? `Merged into ${main}, pushed` : msg.type === 'gitFinishMerge' ? 'Merged, pushed' : 'Pushed';
         const message = r.ok ? ts.describe(r, verb) : r.error;
         webview.postMessage({ type: 'gitSynced', payload: { ok: r.ok, action, message, conflict: r.conflict, renamed: r.renamed, branch: r.branch } });

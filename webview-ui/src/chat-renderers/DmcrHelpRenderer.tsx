@@ -54,6 +54,7 @@ const COMMANDS: CmdDef[] = [
   { cmd: 'release show <id>',          badge: 'RELEASE', desc: 'Every change of a release: project, kind, requested by, created by, status.',             color: C.release, group: 'Release' },
   { cmd: 'deploy --release <id>',      badge: 'DEPLOY',  desc: "Deploy only that release's changes (dropped changes are always skipped).",                 color: C.deploy,  group: 'Release' },
   { cmd: 'deploy --project <id>',      badge: 'DEPLOY',  desc: "Deploy only that project's changes (comma-separate several).",                            color: C.deploy,  group: 'Release' },
+  { cmd: 'deploy --only <id,id>',      badge: 'DEPLOY',  desc: "Deploy exactly these changes; one they require must be applied already or be in the list.",                            color: C.deploy,  group: 'Release' },
   // Inspect
   { cmd: 'history',                    badge: 'INFO',    desc: 'Show applied changes with timestamps, checksums.',                                        color: C.info,    group: 'Inspect' },
   { cmd: 'info',                       badge: 'INFO',    desc: 'Summary of environment, counts, registry health.',                                        color: C.info,    group: 'Inspect' },

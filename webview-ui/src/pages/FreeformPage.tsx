@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { useOwnEcho } from '../services/ownEcho';
 import { postMsg } from '../vscode';
 import ChangeCard, { type ChangeData } from '../components/ChangeCard';
 import ProgressScreen from '../components/ProgressScreen';
@@ -61,7 +62,8 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
   // No schema: names are written without one; each environment's schema (DMCR Config) is the session search_path
   const dbSchema = '';
   const [changeHint, setChangeHint] = useState(initialState?.changeHint || '');
-  useEffect(() => { if (initialState?.changeHint) setChangeHint(initialState.changeHint); }, [initialState?.changeHint]);
+  const echo = useOwnEcho();
+  useEffect(() => { if (initialState?.changeHint && !echo.isOwn(initialState.changeHint)) setChangeHint(initialState.changeHint); }, [initialState?.changeHint]);
   const [isRepeatable, setIsRepeatable] = useState(false);
   const isRepeatableRef = useRef(false);
   useEffect(() => { isRepeatableRef.current = isRepeatable; }, [isRepeatable]);
@@ -82,6 +84,7 @@ export default function FreeformPage({ visible, form, availableSchemas = [], exi
 
   /* Report key field changes to parent for snapshot persistence */
   useEffect(() => {
+    echo.sent(changeHint);
     onStateChange?.({ dbSchema, changeHint, metaAuthor });
   }, [dbSchema, changeHint, metaAuthor]);
 

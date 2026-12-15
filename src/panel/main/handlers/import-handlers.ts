@@ -24,7 +24,7 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[mA-Za-z]/g, '').replace(/\
 const slug = (name: string) => name.replace(/\.sql$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^\d+_/, '') || 'change';
 
 /** One runner command; the same pwsh -> Windows PowerShell fallback as the Runner tab. */
-async function runRunner(ctx: HandlerContext, args: string[], opts: { changesDirOverride?: string; dmcrOverrides?: Record<string, string>; timeoutMs?: number } = {}) {
+export async function runRunner(ctx: HandlerContext, args: string[], opts: { changesDirOverride?: string; dmcrOverrides?: Record<string, string>; timeoutMs?: number } = {}) {
   const { buildRunnerInvocation } = await import('../../../services/runner/invocation.js');
   const inv = await buildRunnerInvocation({ extensionPath: ctx.extensionPath, extensionContext: ctx.extensionContext, args, ...opts });
   if ('error' in inv) throw new Error(inv.error === 'config-needed' ? 'The runner has no dmcr.cfg: set up DMCR Config first.' : `Runner script ${inv.scriptName} not found.`);
@@ -43,7 +43,7 @@ async function runRunner(ctx: HandlerContext, args: string[], opts: { changesDir
 }
 
 /** The first JSON object / array the runner printed (after its log lines). */
-function runnerJson<T>(stdout: string): T | null {
+export function runnerJson<T>(stdout: string): T | null {
   const s = strip(stdout);
   for (const open of ['{', '[']) {
     let i = s.indexOf(open);

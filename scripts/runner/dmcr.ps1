@@ -235,6 +235,11 @@ function dmcr {
     $script:DmcrDebug    = [bool]$debug
     $script:DmcrJsonMode = [bool]$jsonOut
     $scope = New-ChangeScope $scopeRelease $scopeProject $scopeKind
+    # deploy --only: exactly these changes (a change they require must be applied already, or be in the list too)
+    if ($command -eq 'deploy' -and $null -ne $testOnly) {
+        if (@($testOnly).Count -eq 0) { throw "Missing value for --only" }
+        $scope.Changes = @($testOnly | Select-Object -Unique)
+    }
     $scopeActive = Test-ScopeActive $scope
 
     # ---------------- HELP (NO DB) ----------------
@@ -440,7 +445,7 @@ function dmcr {
     if ($command -eq 'repair' -and $arg1 -eq '--mark-applied' -and $arg2) { $argIdCommands['repair'] = $arg2 }
     if ($command -eq 'test' -and $deployTo -and -not $deployTo.StartsWith('@')) { $argIdCommands['test'] = $deployTo }
     if ($argIdCommands.ContainsKey($command) -and $argIdCommands[$command]) { Assert-ChangeIdArg $argIdCommands[$command] }
-    if ($command -eq 'test') { foreach ($o in @($testOnly)) { if ($o) { Assert-ChangeIdArg $o } } }
+    if ($command -in @('test', 'deploy')) { foreach ($o in @($testOnly)) { if ($o) { Assert-ChangeIdArg $o } } }
     switch ($command) {
         "show" {
             if ($arg1 -and (Test-Path -LiteralPath (Join-Path $cfg.ChangesDir $arg1))) { Show-Change $cfg $arg1 ([bool]$jsonOut); return }
@@ -559,6 +564,14 @@ function dmcr {
             Assert-ScopeKnown $cfg $scope
             $infos = @{}
             foreach ($f in $folders) { $infos[$f.Name] = Get-ChangeInfo $cfg $f.FullName }
+            # --only: a name with no folder is a refusal, never "nothing to deploy"; the folder's own spelling from here on
+            if ($scope.Changes.Count -gt 0) {
+                $scope.Changes = @(foreach ($o in $scope.Changes) {
+                    $hit = @($folders | Where-Object { $_.Name -eq $o })
+                    if ($hit.Count -eq 0) { throw "--only names '$o', which is not a change folder in $($cfg.ChangesDir)" }
+                    $hit[0].Name
+                })
+            }
             if ($scopeActive) {
                 $inScope = @($folders | Where-Object { Test-InScope $infos[$_.Name] $scope })
                 Log-Info "Scope: $(Format-Scope $scope) — $($inScope.Count) of $($folders.Count) change(s) in scope"
@@ -2068,7 +2081,7 @@ function Show-Help {
     Write-Host ""
     Write-Host "  ╔══════════════════════════════════════════════════════════════════════╗" -ForegroundColor $titleColor
     Write-Host "  ║                                                                      ║" -ForegroundColor $titleColor
-    Write-Host "  ║   DMCR v1.2.2  ─  Database Management & Change Request Tracker       ║" -ForegroundColor $titleColor
+    Write-Host "  ║   DMCR v1.3.0  ─  Database Management & Change Request Tracker       ║" -ForegroundColor $titleColor
     Write-Host "  ║                    for PostgreSQL                                     ║" -ForegroundColor $titleColor
     Write-Host "  ║                                                                      ║" -ForegroundColor $titleColor
     Write-Host "  ╚══════════════════════════════════════════════════════════════════════╝" -ForegroundColor $titleColor
@@ -2127,6 +2140,7 @@ function Show-Help {
     Write-Cmd "release show <id>      " "Every change of a release: project, kind, requested by, created by, status."
     Write-Cmd "deploy --release <id>  " "Deploy only that release's changes (dropped changes are always skipped)."
     Write-Cmd "deploy --project <id>  " "Deploy only that project's changes (comma-separate several)."
+    Write-Cmd "deploy --only <id,id> " "Deploy exactly these changes; one they require must be applied already or be in the list."
     Write-Host ""
     Write-Host "    Inspect:" -ForegroundColor $headingColor
     Write-Cmd "history                " "Show applied changes with timestamps, checksums, actor, environment."
@@ -2442,7 +2456,7 @@ function Show-Help {
 
     Write-Host ""
     Write-Host "  ─────────────────────────────────────────────────────────────────" -ForegroundColor $dimColor
-    Write-Host "  DMCR v1.2.2  •  PostgreSQL Management & Change Request  •  Transactional Changes" -ForegroundColor $dimColor
+    Write-Host "  DMCR v1.3.0  •  PostgreSQL Management & Change Request  •  Transactional Changes" -ForegroundColor $dimColor
     Write-Host ""
 }
 
@@ -4267,6 +4281,8 @@ function Read-MetaJson($FolderPath) {
 # A change joins a project with meta.json "project"; its release is the project's release, so moving a
 # project to another release moves all of its changes. A dropped change (meta.json "status": "dropped")
 # or a change of a dropped project keeps its folder for audit, but deploy skips it in every environment.
+# A release or a project may carry "environments": ["dev", "test"] (test only), like meta.json: its changes never go
+# anywhere else.
 # meta.json may also carry "kind", "requested_by" (developer), "created_by" (DBA) and "created_at".
 $script:ProjectTypes = @('new', 'bugfix', 'cr', 'hotfix', 'other')
 $script:ChangeKinds  = @('insert', 'update', 'delete', 'dml', 'ddl', 'function', 'type', 'other')
@@ -4380,14 +4396,17 @@ function Get-ChangeInfo($cfg, $Folder) {
         $v = $meta.dropped_reason; $why = if ($null -ne $v) { "$v".Trim() } else { '' }
         $info.DropReason = "change not going$(if ($why) { ": $why" })"
     }
+    $limProject = $null; $limRelease = $null
     if ($project -and $cat -and $cat.Projects.Contains($project.ToLowerInvariant())) {
         $p = $cat.Projects[$project.ToLowerInvariant()]
+        $limProject = $p
         $info.Project = "$($p.id)"
         $v = $p.name;    $info.ProjectName = if ($null -ne $v) { "$v".Trim() } else { '' }
         $v = $p.type;    $info.ProjectType = if ($null -ne $v) { "$v".Trim().ToLowerInvariant() } else { '' }
         $v = $p.release; $info.Release = if ($null -ne $v) { "$v".Trim() } else { '' }
         if ($info.Release -and $cat.Releases.Contains($info.Release.ToLowerInvariant())) {
             $r = $cat.Releases[$info.Release.ToLowerInvariant()]
+            $limRelease = $r
             $info.Release = "$($r.id)"
             $v = $r.name; $info.ReleaseName = if ($null -ne $v) { "$v".Trim() } else { '' }
             $v = $r.date; $info.ReleaseDate = if ($null -ne $v) { "$v".Trim() } else { '' }
@@ -4399,11 +4418,18 @@ function Get-ChangeInfo($cfg, $Folder) {
             $info.DropReason = "project $($info.Project) not going$(if ($why) { ": $why" })"
         }
     }
-    # "environments": the only ones it may go to; anywhere else deploys skip it (like dropped, but only here)
-    $envs = @(if ($meta -and $meta.environments) { @($meta.environments) | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { $_.Trim() } })
-    if ($envs.Count -and $cfg.EnvName -and -not $info.Dropped -and -not (@($envs | Where-Object { $_ -ieq $cfg.EnvName }).Count)) {
-        $info.Elsewhere = $true; $info.Dropped = $true
-        $info.DropReason = "only for $($envs -join ', '), not $($cfg.EnvName)"
+    # "environments" (in meta.json, or on its project or release in releases.json: test only): the only ones it may go
+    # to; anywhere else deploys skip it (like dropped, but only here). All three apply: the narrowest wins
+    if ($cfg.EnvName -and -not $info.Dropped) {
+        foreach ($lim in @(@($meta, ''), @($limProject, " (project $($info.Project))"), @($limRelease, " (release $($info.Release))"))) {
+            if (-not $lim[0] -or -not $lim[0].environments) { continue }
+            $envs = @(@($lim[0].environments) | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { $_.Trim() })
+            if ($envs.Count -and -not (@($envs | Where-Object { $_ -ieq $cfg.EnvName }).Count)) {
+                $info.Elsewhere = $true; $info.Dropped = $true
+                $info.DropReason = "only for $($envs -join ', ')$($lim[1]), not $($cfg.EnvName)"
+                break
+            }
+        }
     }
     $script:ChangeInfoCache[$id] = $info
     return $info
@@ -4415,7 +4441,7 @@ function New-ChangeScope([string]$Release, [string]$Projects, [string]$Kinds) {
     $scope = [pscustomobject]@{
         Release  = "$Release".Trim()
         Releases = @(& $split $Release)
-        Changes  = @()   # revert <deployment id>: the changes those deployments applied (still applied)
+        Changes  = @()   # deploy --only: these changes; revert <deployment id>: the ones those deployments applied (still applied)
         Deploys  = @()
         Projects = @(& $split $Projects)
         Kinds    = @(& $split $Kinds | ForEach-Object { $_.ToLowerInvariant() })
@@ -4433,6 +4459,7 @@ function Test-ScopeActive($Scope) {
 function Format-Scope($Scope) {
     $parts = @()
     if ($Scope.Deploys.Count -gt 1) { $parts += "deployments $($Scope.Deploys -join ' ')" } elseif ($Scope.Deploys.Count -eq 1) { $parts += "deployment $($Scope.Deploys[0])" }
+    if ($Scope.Changes.Count -gt 0 -and $Scope.Deploys.Count -eq 0) { $parts += "only $($Scope.Changes -join ' ')" }
     if ($Scope.Releases.Count -gt 1) { $parts += "releases $($Scope.Releases -join ' ')" } elseif ($Scope.Release) { $parts += "release $($Scope.Release)" }
     if ($Scope.Projects.Count -gt 0) { $parts += "project $($Scope.Projects -join ',')" }
     if ($Scope.Kinds.Count -gt 0) { $parts += "kind $($Scope.Kinds -join ',')" }

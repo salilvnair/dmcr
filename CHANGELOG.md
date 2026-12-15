@@ -4,6 +4,46 @@ All notable changes to the DMCR extension are documented here.
 
 ---
 
+## [1.3.0] — 2026-12-15
+
+### Added
+
+- **A new Releases tab.** Every release, project and change is a row and every
+  environment is a column. Deploy a release, a project, one change or the ones
+  you tick, in a popup that shows each change as it is applied. Releases are grouped by date, with search, filters and 15 per page.
+- **Test only.** A release, a project or a change can stop at test (or at any
+  other environment). Pick it when you create it, or from its menu. The Test
+  only tab lists them all.
+- Delete several releases at once. Their projects and changes are kept, under
+  No release, and can move to another release. Undo puts them back.
+- **Settings > General:** how many days after its date a finished release
+  archives by itself (30 by default), or never.
+- **Copy rows** between environments, in DML or by asking the Assistant ("copy
+  the products rows from test to prod"). DMCR compares both databases, shows
+  the rows that are missing, checks them, then saves and deploys from the same
+  card after a popup. Nothing is ever deleted on the other side.
+- **DDL and DML** show everything they can do in a list on the left, with a
+  table search that shows matches as you type. Insert rows lists the table's
+  columns to tick. **MCP Servers** has the same layout.
+- Runner: `deploy --only <id,id>`, and `"environments"` on a release or a
+  project in releases.json.
+
+### Changed
+
+- Switching tabs no longer rebuilds every page, so a page stays as you left it.
+- Releases reads each environment once and shows its column as soon as it is in.
+
+### Fixed
+
+- Two saves at the same moment, like a deploy's history and a release, could
+  leave one of them uncommitted. They now wait for each other.
+- The tabs at the top flickered in windows between about 860 and 1300 pixels
+  wide, and the last ones were cut off in narrow ones.
+- Typing a table name very fast in DML could lose letters.
+- The rollback popup's command had no padding in VS Code.
+
+---
+
 ## [1.2.2] — 2026-12-13
 
 ### Added

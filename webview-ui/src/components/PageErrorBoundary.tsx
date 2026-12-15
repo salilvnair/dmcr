@@ -2,11 +2,15 @@ import React from 'react';
 import { ButtonView, RefreshIcon, WarningTriangleIcon } from '@salilvnair/dui';
 import { reloadPage } from '../vscode';
 
-/** A page that throws while rendering shows what went wrong and a Reload, instead of taking the whole panel down (a black page). */
-export class PageErrorBoundary extends React.Component<{ children: React.ReactNode }, { error: Error | null }> {
+/** `page`: the tab shown. Another tab clears the error; the pages stay mounted (a key here rebuilt all of them, and read
+ *  everything again, on every tab switch).
+ *  A page that throws while rendering shows what went wrong and a Reload, instead of taking the whole panel down (a black page). */
+export class PageErrorBoundary extends React.Component<{ children: React.ReactNode; page?: string }, { error: Error | null }> {
   state = { error: null as Error | null };
 
   static getDerivedStateFromError(error: Error) { return { error }; }
+
+  componentDidUpdate(prev: { page?: string }) { if (this.state.error && prev.page !== this.props.page) this.setState({ error: null }); }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) { console.error('[dmcr] page crashed:', error, info.componentStack); }
 

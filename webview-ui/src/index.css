@@ -275,6 +275,16 @@ html, body, #root {
   display: inline-block;
 }
 
+/* Narrow window: the tabs come first, the other names give way */
+@media (max-width: 860px) { .bs-provider-model { display: none; } }
+@media (max-width: 760px) { .bs-topbar-name, .bs-provider-name { display: none; } .bs-provider { padding: 6px !important; } }
+@media (max-width: 660px) {
+  .bs-topbar { gap: 4px; padding: 0 6px; }
+  .bs-topbar-center.is-overflowing { gap: 0; padding: 0; }
+  .bs-topbar-center.is-overflowing .bs-topbar-tab { padding: 6px 5px; }
+  .bs-topbar-center.is-overflowing .bs-topbar-tab.is-active .bs-tab-label { display: none; }
+}
+
 /* Theme toggle button (sun/moon) in topbar */
 
 /* Pulse dot shown on tab when that form is generating */
@@ -894,6 +904,8 @@ select.bs-input option {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--dm-c-6366f1) 30%, transparent); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--dm-c-6366f1) 70%, transparent); }
+/* VS Code gives every <code> a gray background without padding; a page that wants one sets its own */
+code { background: transparent; }
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--dm-c-6366f1) 30%, transparent) transparent; }
 
 /* ═══════════════════════════════════════════════════════════

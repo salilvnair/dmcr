@@ -29,3 +29,13 @@ test('a project left without a release when its release is deleted', () => {
   assert.equal(describeCatalogChange({ releases: [rel], projects: [p] }, { releases: [], projects: [{ ...p, release: '' }] }),
     'remove release 2026-11-20, unschedule project A');
 });
+
+test('where a release or project may go, and the archive setting', () => {
+  const base = { releases: [rel], projects: [projA] };
+  assert.equal(describeCatalogChange({ releases: [], projects: [] }, { releases: [{ ...rel, environments: ['test'] }], projects: [] }), 'add release 2026-11-20 QuickStart (only for test)');
+  assert.equal(describeCatalogChange(base, { releases: [{ ...rel, environments: ['dev', 'test'] }], projects: [projA] }), 'release 2026-11-20 only for dev, test');
+  assert.equal(describeCatalogChange(base, { releases: [rel], projects: [{ ...projA, environments: ['test'] }] }), 'project A only for test');
+  assert.equal(describeCatalogChange({ releases: [rel], projects: [{ ...projA, environments: ['test'] }] }, base), 'project A for every environment again');
+  assert.equal(describeCatalogChange(base, { ...base, settings: { auto_archive: { enabled: true, days: 14, test_only: true } } }), 'archive finished releases after 14 days');
+  assert.equal(describeCatalogChange(base, { ...base, settings: { auto_archive: { enabled: false, days: 14, test_only: true } } }), 'turn automatic archiving off');
+});

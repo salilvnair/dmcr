@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { postMsg } from '../vscode';
 import ChangeCard, { type ChangeData } from '../components/ChangeCard';
 import ProgressScreen from '../components/ProgressScreen';
@@ -6,10 +6,12 @@ import GenErrorBox, { type GenError } from '../components/GenErrorBox';
 import MultiSelectDropdown from '../components/MultiSelectDropdown';
 import { FieldHint } from '../components/FieldHint';
 import { nextColumnName } from '../utils/columnName';
-import { ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
+import { CodeIcon, DatabaseTableIcon, EyeIcon, HashIcon, KeyIcon, LayersIcon, RenameIcon, SlidersControlIcon, CheckIcon, TogglePillView, ButtonView, CheckboxView, CloseIcon, DuplicateIcon, IconButtonView, PlusIcon, SelectInputView, TagIcon, TemplateIcon, WandIcon, WarningTriangleIcon, type SelectOption } from '@salilvnair/dui';
 import type { FormSnapshot } from '../types';
-import { CurrentTables, TableNameInput, findTable, useCurrentTables } from '../components/CurrentTables';
+import { CurrentTables, TablePicker, findTable, useCurrentTables } from '../components/CurrentTables';
 import EditExisting, { type UpdateKind } from '../components/EditExisting';
+import { SideRail, RailHead, type RailGroup } from '../components/SideRail';
+import FormSwitch from '../components/FormSwitch';
 import './DdlPage.css';
 
 /* ── Types ─────────────────────────────────────────────────────── */
@@ -22,18 +24,29 @@ type TableCard = { id: number; table: string; columns: ColumnSpec[]; removed: bo
 
 type Props = { visible: boolean; form: string; availableSchemas?: string[]; existingChanges?: string[]; initialState?: FormSnapshot['ddl']; onStateChange?: (p: FormSnapshot['ddl']) => void };
 
-const ACTION_ITEMS: SelectOption[] = [
-  { value: 'create',          label: 'CREATE TABLE' },
-  { value: 'alter',           label: 'ALTER TABLE \u2014 add columns' },
-  { value: 'alter-table',     label: 'ALTER TABLE \u2014 change or drop' },
-  { value: 'update-routine',  label: 'UPDATE FUNCTION / PROCEDURE' },
-  { value: 'update-view',     label: 'UPDATE VIEW' },
-  { value: 'sequence',        label: 'CREATE SEQUENCE' },
-  { value: 'update-sequence', label: 'ALTER SEQUENCE' },
-  { value: 'grant-tables',    label: 'GRANT \u2014 table privileges' },
-  { value: 'grant-sequences', label: 'GRANT \u2014 sequence privileges' },
-  { value: 'create-schema',   label: 'CREATE SCHEMA' },
+const ICON = 16;
+/** Everything this tab can do, in sight (the list on the left) */
+const GROUPS: RailGroup[] = [
+  { title: 'Tables', items: [
+    { id: 'create', icon: <DatabaseTableIcon size={ICON} />, title: 'Create table', desc: 'New tables with columns, grants and a sequence' },
+    { id: 'alter', icon: <PlusIcon size={ICON} />, title: 'Add columns', desc: 'To a table that exists' },
+    { id: 'alter-table', icon: <RenameIcon size={ICON} />, title: 'Change or drop', desc: 'Columns, types, constraints' },
+    { id: 'create-schema', icon: <LayersIcon size={ICON} />, title: 'Create schema' },
+  ] },
+  { title: 'Code', items: [
+    { id: 'update-routine', icon: <CodeIcon size={ICON} />, title: 'Function or procedure', desc: 'Edit the version that is live now' },
+    { id: 'update-view', icon: <EyeIcon size={ICON} />, title: 'View', desc: 'Edit the live view' },
+  ] },
+  { title: 'Sequences', items: [
+    { id: 'sequence', icon: <HashIcon size={ICON} />, title: 'Create sequence' },
+    { id: 'update-sequence', icon: <SlidersControlIcon size={ICON} />, title: 'Change sequence', desc: 'Step, limits, cache' },
+  ] },
+  { title: 'Access', items: [
+    { id: 'grant-tables', icon: <KeyIcon size={ICON} />, title: 'Grant on tables', desc: 'Who can read and write' },
+    { id: 'grant-sequences', icon: <KeyIcon size={ICON} />, title: 'Grant on sequences' },
+  ] },
 ];
+const ALL_ACTIONS = GROUPS.flatMap(g => g.items);
 
 const COMMON_TYPES: SelectOption[] = [
   { value: 'varchar(100)', label: 'varchar(100)' },
@@ -408,35 +421,39 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
   const showSequenceGrants = action === 'create' || action === 'alter' || action === 'sequence' || action === 'grant-sequences';
   const showGrantSeqName = action === 'grant-sequences';
 
+  // the parts a table or sequence can bring along: shown once picked, not greyed out before
+  const withTable = action === 'create' || action === 'alter';
+  const extras = [
+    ...(withTable ? [
+      { label: 'Grants on the table', on: tableGrantEnabled, flip: () => setTableGrantEnabled(v => !v) },
+      { label: 'Schema', on: schemaEnabled, flip: () => setSchemaEnabled(v => !v) },
+      { label: 'Sequence', on: sequenceEnabled, flip: () => setSequenceEnabled(v => !v) },
+    ] : []),
+    ...(action === 'sequence' || (withTable && sequenceEnabled) ? [{ label: 'Grants on the sequence', on: seqGrantEnabled, flip: () => setSeqGrantEnabled(v => !v) }] : []),
+  ];
+
   // ── Render ──────────────────────────────────────────────────
   if (!visible) return null;
   if (screen === 'progress') return <ProgressScreen message={progressMsg} streamChunk={streamChunk} form="ddl" />;
   if (screen === 'result' && changeData) return <ChangeCard change={changeData} form={form} />;
 
-  const modeCard = (
-      <div className="ddl-card">
-        <div className="ddl-mode-row">
-          <label className="ddl-field-label">Action</label>
-          <SelectInputView size="md" width={260} options={ACTION_ITEMS} value={action} onChange={v => { setAction(v as TableAction); setStatus(null); }} />
-        </div>
-      </div>
+  const picked = ALL_ACTIONS.find(a => a.id === action);
+  const shell = (body: ReactNode) => (
+    <SideRail label="What to do" groups={GROUPS} value={action} onPick={v => { setAction(v as TableAction); setStatus(null); }} top={<FormSwitch value="ddl" />}>
+      <RailHead title={picked?.title} desc={picked?.desc ?? 'Fill in the form, DMCR writes the SQL'} />
+      {body}
+    </SideRail>
   );
   const updateKind = UPDATE_KIND[action];
-  if (updateKind) return (
+  if (updateKind) return shell(
     <div className="ddl-page">
-      {modeCard}
       <div className="ddl-card"><EditExisting kind={updateKind} op={action === 'alter-table' ? 'alter' : 'update'} /></div>
     </div>
   );
 
-  return (
+  return shell(
     <div className="ddl-page">
       {genError && <GenErrorBox error={genError} />}
-
-      {/* Header */}
-
-      {/* Mode selector */}
-      {modeCard}
 
       {/* ── Grant table names (grant-tables mode) ────────────── */}
       {showGrantTableNames && (
@@ -472,7 +489,7 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
               <div key={tc.id} className={`ddl-table-card${disabled ? ' disabled' : ''}`}>
                 <div className="ddl-table-hdr">
                   {action === 'alter'
-                    ? <TableNameInput value={tc.table} onChange={v => updateTableName(tc.id, v)} />
+                    ? <TablePicker value={tc.table} onChange={v => updateTableName(tc.id, v)} />
                     : <input className="ddl-input" value={tc.table} onChange={e => updateTableName(tc.id, e.target.value)} placeholder="table" />}
                   {activeTables.length > 1 && (
                     <IconButtonView size="md" icon={<CloseIcon size={14} />} color="var(--dm-c-f87171)" className="ddl-remove" onClick={() => removeTable(tc.id)} title="Remove table" />
@@ -487,8 +504,8 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
                 {!disabled && (
                   <ButtonView variant="secondary" className="ddl-add-col" iconLeft={<PlusIcon size={13} />} label="Add column" onClick={() => addColumn(tc.id)} />
                 )}
-                {there.length > 0 && <div className="ddl-field-warn"><WarningTriangleIcon size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />{there.map(c => `${c!.name} (${c!.type})`).join(', ')} is in the table already. To change it, pick ALTER TABLE {'\u2014'} change or drop.</div>}
-                {action === 'create' && now && <div className="ddl-field-warn"><WarningTriangleIcon size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />{now.name} exists already on {currentTables.env}. To add columns to it, pick ALTER TABLE.</div>}
+                {there.length > 0 && <div className="ddl-field-warn"><WarningTriangleIcon size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />{there.map(c => `${c!.name} (${c!.type})`).join(', ')} is in the table already. To change it, pick Change or drop on the left.</div>}
+                {action === 'create' && now && <div className="ddl-field-warn"><WarningTriangleIcon size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />{now.name} exists already on {currentTables.env}. To add columns to it, pick Add columns on the left.</div>}
                 {now && <CurrentTables state={{ ...currentTables, error: '', tables: [now] }} />}
               </div>
             );
@@ -501,12 +518,13 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
         </div>
       )}
 
+      {extras.length > 0 && <div className="ddl-also"><span>Also add</span>{extras.map(x => <TogglePillView key={x.label} active={x.on} accentColor="var(--dm-c-6366f1)" icon={x.on ? <CheckIcon size={12} /> : <PlusIcon size={12} />} style={{ fontSize: 12.5, height: 28, padding: '0 12px' }} onClick={x.flip}>{x.label}</TogglePillView>)}</div>}
+
       {/* ── Table GRANTs ───────────────────────────────────── */}
-      {showTableGrants && (
+      {showTableGrants && (action === 'grant-tables' || tableGrantEnabled) && (
         <GrantSection
           title="Table GRANTs"
           enabled={action === 'grant-tables' || tableGrantEnabled}
-          onToggle={action === 'grant-tables' ? undefined : () => setTableGrantEnabled(v => !v)}
           role={tableGrantRole} onRoleChange={setTableGrantRole}
           privs={tableGrantPrivs} onTogglePriv={p => togglePriv(tableGrantPrivs, setTableGrantPrivs, p)}
           privOptions={['SELECT', 'INSERT', 'UPDATE', 'DELETE']}
@@ -514,15 +532,9 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
       )}
 
       {/* ── Schema ─────────────────────────────────────────── */}
-      {showSchema && (
+      {showSchema && (action === 'create-schema' || schemaEnabled) && (
         <div className="ddl-card">
           <div className="ddl-section-title">Schema</div>
-          {action !== 'create-schema' && (
-            <label className="ddl-check-label">
-              <CheckboxView checked={schemaEnabled} onChange={setSchemaEnabled} size="sm" accentColor="var(--dm-c-4f46e5)" />
-              Create schema (if not exists)
-            </label>
-          )}
           <input className="ddl-input" value={schemaName}
             onChange={e => { setSchemaName(e.target.value); if (e.target.value) setSchemaNameManual(true); else setSchemaNameManual(false); }}
             placeholder="Schema name"
@@ -539,15 +551,9 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
       )}
 
       {/* ── Sequence ───────────────────────────────────────── */}
-      {showSequence && (
+      {showSequence && (action === 'sequence' || sequenceEnabled) && (
         <div className="ddl-card">
           <div className="ddl-section-title">Sequence</div>
-          {action !== 'sequence' && (
-            <label className="ddl-check-label">
-              <CheckboxView checked={sequenceEnabled} onChange={setSequenceEnabled} size="sm" accentColor="var(--dm-c-4f46e5)" />
-              Create sequence
-            </label>
-          )}
           <div className="ddl-seq-row">
             <input className="ddl-input" value={sequenceName} onChange={e => setSequenceName(e.target.value)}
               placeholder="Sequence name (seq_name)" disabled={action !== 'sequence' && !sequenceEnabled} />
@@ -564,11 +570,10 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
       )}
 
       {/* ── Sequence GRANTs ────────────────────────────────── */}
-      {showSequenceGrants && (
+      {showSequenceGrants && (action === 'grant-sequences' || (seqGrantEnabled && (action === 'sequence' || sequenceEnabled))) && (
         <GrantSection
           title="Sequence GRANTs"
           enabled={action === 'grant-sequences' || seqGrantEnabled}
-          onToggle={action === 'grant-sequences' ? undefined : () => setSeqGrantEnabled(v => !v)}
           role={seqGrantRole} onRoleChange={setSeqGrantRole}
           privs={seqGrantPrivs} onTogglePriv={p => togglePriv(seqGrantPrivs, setSeqGrantPrivs, p)}
           privOptions={['USAGE', 'SELECT', 'UPDATE']}
@@ -587,10 +592,8 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
       </div>
 
       {/* Metadata */}
-      <div className="ddl-card">
-        <div className="ddl-section-title">
-          <TagIcon size={12} style={{ verticalAlign: '-2px', marginRight: 6 }} />Metadata <span style={{ fontWeight: 400, opacity: 0.6, fontSize: 11 }}>(optional &mdash; AI fills if empty)</span>
-        </div>
+      <details className="ddl-card ddl-more">
+        <summary><TagIcon size={13} />Tags, ticket, dependencies, author <span>optional, the AI fills what is empty</span></summary>
         <div className="ddl-col-field" style={{ marginBottom: 8 }}>
           <label className="ddl-col-label">Tags <span style={{ fontWeight: 400, opacity: 0.6, fontSize: 11 }}>(comma-separated)</span></label>
           <input className="ddl-input" value={metaTags} onChange={e => setMetaTags(e.target.value)}
@@ -616,7 +619,7 @@ export default function DdlPage({ visible, form, availableSchemas = [], existing
           <input className="ddl-input" value={metaAuthor} onChange={e => setMetaAuthor(e.target.value)}
             placeholder="Author" />
         </div>
-      </div>
+      </details>
 
       {/* Actions */}
       <div className="ddl-actions">

@@ -1,0 +1,42 @@
+.cr { --cr-line: color-mix(in srgb, var(--dm-c-94a3b8) 24%, transparent); --cr-dim: var(--text-secondary, var(--dm-c-94a3b8)); width: 100%; min-width: 0; margin: 10px 0; border: 1px solid var(--cr-line); border-radius: 12px; overflow: hidden; background: var(--bg-secondary, color-mix(in srgb, var(--dm-c-000000) 20%, transparent)); color: var(--text-primary, var(--dm-c-e2e8f0)); font-size: 13px; }
+.cr-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--cr-line); }
+.cr-step { display: flex; gap: 9px; align-items: flex-start; padding: 11px 14px; border-right: 1px solid var(--cr-line); font-size: 12px; line-height: 1.4; color: var(--cr-dim); overflow-wrap: anywhere; }
+.cr-step:last-child { border-right: 0; }
+.cr-step svg { flex: none; margin-top: 1px; }
+.cr-step b { display: block; font-size: 13px; color: var(--text-primary, var(--dm-c-e2e8f0)); }
+.cr-step--done { background: color-mix(in srgb, var(--dm-c-22c55e) 9%, transparent); } .cr-step--done svg { color: var(--dm-c-4ade80); }
+.cr-step--now { background: color-mix(in srgb, var(--dm-c-6366f1) 14%, transparent); } .cr-step--now svg { color: var(--dm-c-818cf8); }
+.cr-step--bad { background: color-mix(in srgb, var(--dm-c-ef4444) 10%, transparent); } .cr-step--bad svg { color: var(--dm-c-f87171); }
+.cr-body { display: grid; gap: 13px; padding: 14px 16px; min-width: 0; }
+.cr-title { display: block; margin-bottom: 7px; font-size: 14px; }
+.cr-dim { margin: 0; font-size: 12.5px; color: var(--cr-dim); }
+.cr-right { text-align: right; margin-top: -6px; }
+.cr-mono { font-family: var(--font-mono, ui-monospace, monospace); }
+.cr-table { overflow-x: auto; border: 1px solid var(--cr-line); border-radius: 9px; }
+.cr-table table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.cr-table th, .cr-table td { padding: 6px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--cr-line); white-space: nowrap; }
+.cr-table tr:last-child td { border-bottom: 0; }
+.cr-table th { font-weight: 600; color: var(--cr-dim); background: color-mix(in srgb, var(--dm-c-94a3b8) 7%, transparent); }
+.cr-table th:first-child, .cr-table td:first-child { width: 1%; }
+.cr-table td i { color: var(--cr-dim); }
+.cr-table tr.is-off td { opacity: 0.45; }
+.cr-note { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 9px; line-height: 1.5; background: color-mix(in srgb, var(--dm-c-38bdf8) 10%, transparent); }
+.cr-note svg { flex: none; margin-top: 2px; color: var(--dm-c-38bdf8); }
+.cr-note > span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.cr-note code { display: block; margin-top: 5px; padding: 0; background: none; font-size: 12px; white-space: pre-wrap; }
+.cr-note--ok { background: color-mix(in srgb, var(--dm-c-22c55e) 11%, transparent); } .cr-note--ok svg { color: var(--dm-c-4ade80); }
+.cr-note--warn { background: color-mix(in srgb, var(--dm-c-fbbf24) 11%, transparent); } .cr-note--warn svg { color: var(--dm-c-fbbf24); }
+.cr-note--bad { background: color-mix(in srgb, var(--dm-c-ef4444) 11%, transparent); } .cr-note--bad svg { color: var(--dm-c-f87171); }
+.cr-sql summary { cursor: pointer; margin-bottom: 7px; font-weight: 600; }
+.cr-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cr-busy { display: flex; align-items: center; gap: 9px; min-height: 28px; color: var(--cr-dim); }
+.cr-confirm { display: grid; gap: 12px; }
+.cr-envs { border: 1px solid color-mix(in srgb, var(--dm-c-94a3b8) 24%, transparent); border-radius: 9px; overflow: hidden; font-size: 13px; }
+.cr-envs > div { display: grid; grid-template-columns: 22px auto 1fr; gap: 10px; align-items: center; padding: 8px 12px; }
+.cr-envs > div + div { border-top: 1px solid color-mix(in srgb, var(--dm-c-94a3b8) 18%, transparent); }
+.cr-envs span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 99px; font-size: 11px; font-weight: 700; background: color-mix(in srgb, var(--dm-c-6366f1) 22%, transparent); }
+.cr-envs em { text-align: right; font-style: normal; color: var(--text-secondary, var(--dm-c-94a3b8)); }
+.cr-from { display: grid; grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr); gap: 12px; align-items: end; }
+.cr-from > svg { margin-bottom: 6px; color: var(--cr-dim); }
+.cr-from label span { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--cr-dim); }
+@media (max-width: 760px) { .cr-steps { grid-template-columns: 1fr 1fr; } }

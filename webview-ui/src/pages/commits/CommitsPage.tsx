@@ -7,6 +7,7 @@ import {
 import { postMsg } from '../../vscode';
 import { ChangeIdLabel } from '../runner/views/ChangeIdLabel';
 import { openChanges } from '../../components/ChangeViewerHost';
+import { PageLoader } from '../../components/PageLoader';
 import './CommitsPage.css';
 import { CopyIconSwap } from '../../components/CopyButton';
 
@@ -270,7 +271,7 @@ export default function CommitsPage(_props: { isDark?: boolean }) {
     postMsg({ type: 'gitCommitChanges', payload: { changeIds: pickedItems.map(p => p.changeId), message: message.trim() } });
   };
 
-  if (!data && loading) return <div className="cm-root cm-center"><LoaderView variant="spinner" size="md" /></div>;
+  if (!data && loading) return <div className="cm-root"><PageLoader icon={<CommitIcon size={42} />} title="Reading the commits" sub="The branch, its history and what is not committed yet" /></div>;
   if (data && !data.repo) {
     return (
       <div className="cm-root cm-center">
@@ -451,7 +452,7 @@ export default function CommitsPage(_props: { isDark?: boolean }) {
                         <div className="cm-commit-meta">
                           <span className="cm-sha">{c.short}</span>
                           {isHead && <span className="cm-ref cm-ref--head">HEAD</span>}
-                          {c.refs.filter(r => !r.startsWith('HEAD')).slice(0, 2).map(r => <span key={r} className="cm-ref">{r.replace('tag: ', '#')}</span>)}
+                          {c.refs.filter(r => !r.startsWith('HEAD') && !r.endsWith('/HEAD')).slice(0, 2).map(r => <span key={r} className="cm-ref">{r.replace('tag: ', '#')}</span>)}
                           <span className="cm-author">{c.author}</span>
                           <span className="cm-when" title={new Date(c.date).toLocaleString()}>{ago(c.date)}</span>
                           <span className="cm-grow" />
@@ -487,7 +488,7 @@ export default function CommitsPage(_props: { isDark?: boolean }) {
           {sel?.kind === 'conflict' && (() => {
             const f = conflicts?.files.find(x => x.path === sel.path);
             const open = !!data?.merge?.files.includes(sel.path);
-            if (!f) return <div className="cm-center"><LoaderView variant="spinner" size="md" /></div>;
+            if (!f) return <PageLoader icon={<MergeIcon size={42} />} title="Reading the conflict" sub={sel.path} />;
             const resolve = (how: 'mine' | 'theirs' | 'text') => { setBusy('resolve'); postMsg({ type: 'gitResolveFile', payload: { path: f.path, how, text: how === 'text' ? handText : undefined } }); };
             return (
               <div className="cm-conflict" data-testid="cm-conflict">
@@ -610,8 +611,7 @@ export default function CommitsPage(_props: { isDark?: boolean }) {
                   {!cur && !diffLoading && <div className="cm-pad cm-muted">No file changes.</div>}
                   {diffLoading && (
                     <div className="cm-editor-loading">
-                      <LoaderView variant="spinner" size="md" />
-                      <span>{sel?.kind === 'commit' ? `Reading ${selCommit?.short ?? 'the commit'}…` : 'Reading the changed files…'}</span>
+                      <PageLoader icon={<CommitIcon size={42} />} title={sel?.kind === 'commit' ? `Reading ${selCommit?.short ?? 'the commit'}` : 'Reading the changed files'} />
                     </div>
                   )}
                 </div>

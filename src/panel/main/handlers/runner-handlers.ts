@@ -38,7 +38,7 @@ function extractDdlText(data: unknown): string {
 }
 
 /** A read-only query on one database server (pgsql_mcp's run_readonly_query: `{ columns, rows }`, 1000 rows a call) */
-function mcpQuery(serverId: string) {
+export function mcpQuery(serverId: string) {
   return async (sql: string): Promise<{ columns: string[]; rows: (string | null)[][] }> => {
     const r = await callMcpTool('run_readonly_query', { sql, limit: 1000 }, serverId);
     let d = r.data as { columns?: string[]; rows?: (string | null)[][]; error?: string } | string | null;
@@ -153,7 +153,12 @@ export async function handleRunnerMessage(ctx: HandlerContext, msg: Message): Pr
       let captureSent = false;
       const post = (m: { type: string; payload?: unknown }) => {
         if (!capture) { webview.postMessage(m); return; }
-        if (m.type === 'terminalData') { captureText += String(m.payload ?? ''); return; }
+        if (m.type === 'terminalData') {
+          captureText += String(m.payload ?? '');
+          // a deploy from the Releases popup shows each change as it goes
+          if (args[0] === 'deploy' && !args.includes('--dry-run')) webview.postMessage({ type: 'dmcrCaptureProgress', payload: { captureId: capture, text: String(m.payload ?? '').replace(/\x1b\[[0-9;]*[mA-Za-z]/g, '') } });
+          return;
+        }
         if (m.type === 'terminalJsonResult') {
           captureSent = true;
           webview.postMessage({ type: 'dmcrCaptureResult', payload: { ...(m.payload as Record<string, unknown>), captureId: capture } });
@@ -208,7 +213,9 @@ export async function handleRunnerMessage(ctx: HandlerContext, msg: Message): Pr
         const { resolveChangesDir } = await import('../../../storage/changes-dir.js');
         const dir = resolveChangesDir();
         const rows = dir ? await readDeployStatus(ctx, args, customScript) : null;
-        const missing = rows && dir ? pendingWithoutReleaseFields(rows, dir) : [];
+        // --only: just the changes it names (another one without a project does not hold this one up)
+        const named = args.includes('--only') ? new Set((args[args.indexOf('--only') + 1] ?? '').split(',').map(x => x.trim().toLowerCase())) : null;
+        const missing = rows && dir ? pendingWithoutReleaseFields(rows, dir).filter(m => !named || named.has(m.change_id.toLowerCase())) : [];
         // the same setting the runners read: conflict_check = block (default) | warn | off under [dmcr] in dmcr.cfg
         const mode = conflictCheckMode();
         const found = rows && dir && mode !== 'off' ? await unresolvedConflictsFor(rows, args, dir).catch(() => [] as UnresolvedConflict[]) : [];
@@ -534,10 +541,16 @@ export async function handleRunnerMessage(ctx: HandlerContext, msg: Message): Pr
             const { isChangeFolder } = await import('../../../storage/change-order.js');
             const { expectedDifferences, annotateCompare } = await import('../../../services/schema/env-only.js');
             const dir = await requireChangesDir();
+            const { cleanEnvs, allowedEnvs } = await import('../../../services/releases/env-limits.js');
+            // a project or its release can be test only too (releases.json)
+            type Lim = { id?: string; release?: string; environments?: unknown };
+            let cat: { releases?: Lim[]; projects?: Lim[] } = {};
+            try { cat = JSON.parse(fs.readFileSync(path.join(dir, 'releases.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { /* no releases.json */ }
+            const limOf = (list: Lim[] | undefined, id: unknown) => (Array.isArray(list) && id ? list.find(x => String(x?.id ?? '').toLowerCase() === String(id).toLowerCase()) : undefined);
             const read = (id: string, f: string) => { try { return fs.readFileSync(path.join(dir, id, f), 'utf8').replace(/^﻿/, ''); } catch { return ''; } };
             const changes = fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory() && isChangeFolder(d.name)).map(d => {
               let environments: string[] | undefined;
-              try { const m = JSON.parse(read(d.name, 'meta.json') || '{}') as { environments?: unknown }; if (Array.isArray(m.environments)) environments = m.environments.map(String); }
+              try { const m = JSON.parse(read(d.name, 'meta.json') || '{}') as { environments?: unknown; project?: unknown }; const p = limOf(cat.projects, m.project); environments = allowedEnvs(cleanEnvs(m.environments), cleanEnvs(p?.environments), cleanEnvs(limOf(cat.releases, p?.release)?.environments)); }
               catch { /* meta.json not JSON: every environment */ }
               return { id: d.name, environments, deploySql: read(d.name, 'deploy.sql') };
             });
@@ -771,7 +784,7 @@ function pendingWithoutReleaseFields(rows: StatusRow[], dir: string): { change_i
 
 /**
  * The deploy gate (services/conflicts/deploy-gate.ts) for the changes this deploy applies: pending ones, narrowed by
- * --release / --project (a release range keeps every pending one). The runners run the same gate through
+ * --only / --release / --project (a release range keeps every pending one). The runners run the same gate through
  * dmcr_conflicts.cjs.
  */
 async function unresolvedConflictsFor(rows: StatusRow[], deployArgs: string[], dir: string): Promise<UnresolvedConflict[]> {
@@ -782,9 +795,10 @@ async function unresolvedConflictsFor(rows: StatusRow[], deployArgs: string[], d
     const v = i >= 0 ? deployArgs[i + 1] ?? '' : '';
     return v && !v.includes('..') ? v.split(',').map(x => x.trim().toLowerCase()).filter(Boolean) : [];
   };
-  const releases = list('--release'), projects = list('--project');
+  const only = list('--only'), releases = list('--release'), projects = list('--project');
   const { unresolvedConflicts } = await import('../../../services/conflicts/deploy-gate.js');
   return unresolvedConflicts(dir, x => pending.has(x.changeId)
+    && (!only.length || only.includes(x.changeId.toLowerCase()))
     && (!releases.length || releases.includes(x.release.toLowerCase()))
     && (!projects.length || projects.includes(x.project.toLowerCase())));
 }

@@ -84,31 +84,36 @@ export default function App() {
   const [aiFootprint, setAiFootprint] = useState<{ entries: CeAuditEntry[]; limit: number } | null>(null);
   /** Tracks which form tab is currently visible/active */
   const activeFormTabRef  = useRef<'ddl'|'insert'|'freeform'|'schema_diff'|null>(null);
-  /** Topbar tab scroll arrows */
+  /** Topbar tabs: names while they fit, icons only when they don't */
   const tabsScrollRef = useRef<HTMLDivElement>(null);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
   const [tabsOverflow, setTabsOverflow] = useState(false);
-  const updateTabScrollBtns = useCallback(() => {
-    const el = tabsScrollRef.current;
-    if (!el) return;
-    const overflow = el.scrollWidth > el.clientWidth + 4;
+  const fitTabs = useCallback(() => {
+    const el = tabsScrollRef.current, wrap = el?.parentElement;
+    if (!el || !wrap || !wrap.clientWidth) return;
+    // Always ask whether the names would fit. Measuring the icons instead says "fits", which brings the names back, and so on.
+    const compact = el.classList.contains('is-overflowing'), at = el.scrollLeft;
+    el.classList.remove('is-overflowing');
+    const overflow = el.scrollWidth > wrap.clientWidth;
+    el.classList.toggle('is-overflowing', compact);
+    el.scrollLeft = at;
     setTabsOverflow(overflow);
-    setCanScrollLeft(el.scrollLeft > 4);
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
   }, []);
   useEffect(() => {
-    const el = tabsScrollRef.current;
-    if (!el) return;
-    updateTabScrollBtns();
-    el.addEventListener('scroll', updateTabScrollBtns, { passive: true });
-    const ro = new ResizeObserver(updateTabScrollBtns);
-    ro.observe(el);
-    return () => { el.removeEventListener('scroll', updateTabScrollBtns); ro.disconnect(); };
-  }, [updateTabScrollBtns]);
-  const scrollTabs = (dir: 'left' | 'right') => {
-    tabsScrollRef.current?.scrollBy({ left: dir === 'right' ? 150 : -150, behavior: 'smooth' });
-  };
+    const wrap = tabsScrollRef.current?.parentElement;
+    if (!wrap) return;
+    const ro = new ResizeObserver(fitTabs);
+    ro.observe(wrap);
+    void document.fonts?.ready.then(fitTabs);
+    return () => ro.disconnect();
+  }, [fitTabs]);
+  // the open tab is wider and may sit past the edge of a very narrow window
+  useEffect(() => {
+    fitTabs();
+    const el = tabsScrollRef.current, on = el?.querySelector<HTMLElement>('.bs-topbar-tab.is-active');
+    if (!el || !on) return;
+    const box = el.getBoundingClientRect(), b = on.getBoundingClientRect();
+    if (b.left < box.left) el.scrollLeft -= box.left - b.left; else if (b.right > box.right) el.scrollLeft += b.right - box.right;
+  }, [tab, tabsOverflow, generatingForms, readyTabs, fitTabs]);
   /** Set of forms currently running a generation — supports parallel submissions */
   const generatingFormsRef = useRef<Set<string>>(new Set());
   /** Handle to the xterm instance in RunnerPage */
@@ -602,6 +607,13 @@ export default function App() {
     e.preventDefault();
   }, []);
 
+  // a page opens Settings on one section (Releases › archive settings)
+  useEffect(() => {
+    const h = (e: Event) => { setSettingsSection((e as CustomEvent<string>).detail); handleTabChange('settings'); };
+    window.addEventListener('dmcr:open-settings', h);
+    return () => window.removeEventListener('dmcr:open-settings', h);
+  });
+
   // another page asks for a tab (e.g. the Releases tab's "Review in Commits")
   useEffect(() => {
     const h = (e: Event) => { const t = (e as CustomEvent<string>).detail as Tab; if (t) handleTabChange(t); };
@@ -665,7 +677,7 @@ export default function App() {
         <div className="bs-topbar-left">
           <span className="bs-topbar-brand">
             <DmcrLogo />
-            DMCR
+            <span className="bs-topbar-name">DMCR</span>
           </span>
           <IconButtonView size="md"
             icon={effectiveDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
@@ -679,23 +691,23 @@ export default function App() {
         {/* Center: tabs — full names normally, icon-only when overflowing */}
         <div className="bs-topbar-center-wrap">
           <div className={`bs-topbar-center${tabsOverflow ? ' is-overflowing' : ''}`} ref={tabsScrollRef}>
-            <button className={`bs-topbar-tab${tab === 'home' ? ' is-active' : ''}`} onClick={() => handleTabChange('home')} onContextMenu={e => handleTabContextMenu('home', e)} data-label="Home">
+            <button className={`bs-topbar-tab${tab === 'home' ? ' is-active' : ''}`} onClick={() => handleTabChange('home')} onContextMenu={e => handleTabContextMenu('home', e)} data-label="Home" title={tabsOverflow ? 'Home' : undefined}>
               <span className="bs-tab-icon"><HomeIcon /></span>
               <span className="bs-tab-label">Home</span>
             </button>
-            <button className={`bs-topbar-tab${tab === 'ddl' ? ' is-active' : ''}`} onClick={() => handleOpenForm('ddl')} onContextMenu={e => handleTabContextMenu('ddl', e)} data-label="DDL">
+            <button className={`bs-topbar-tab${tab === 'ddl' ? ' is-active' : ''}`} onClick={() => handleOpenForm('ddl')} onContextMenu={e => handleTabContextMenu('ddl', e)} data-label="DDL" title={tabsOverflow ? 'DDL' : undefined}>
               <span className="bs-tab-icon"><DDLTabIcon /></span>
               <span className="bs-tab-label">DDL</span>
               {generatingForms.has('ddl') && <span className="tab-gen-dot" />}
               {readyTabs.has('ddl') && !generatingForms.has('ddl') && <span className="tab-ready-badge" />}
             </button>
-            <button className={`bs-topbar-tab${tab === 'insert' ? ' is-active' : ''}`} onClick={() => handleOpenForm('insert')} onContextMenu={e => handleTabContextMenu('insert', e)} data-label="DML">
+            <button className={`bs-topbar-tab${tab === 'insert' ? ' is-active' : ''}`} onClick={() => handleOpenForm('insert')} onContextMenu={e => handleTabContextMenu('insert', e)} data-label="DML" title={tabsOverflow ? 'DML' : undefined}>
               <span className="bs-tab-icon"><DMLTabIcon /></span>
               <span className="bs-tab-label">DML</span>
               {generatingForms.has('insert') && <span className="tab-gen-dot" />}
               {readyTabs.has('insert') && !generatingForms.has('insert') && <span className="tab-ready-badge" />}
             </button>
-            <button className={`bs-topbar-tab${tab === 'freeform' ? ' is-active' : ''}`} onClick={() => handleOpenForm('freeform')} onContextMenu={e => handleTabContextMenu('freeform', e)} data-label="Freeform">
+            <button className={`bs-topbar-tab${tab === 'freeform' ? ' is-active' : ''}`} onClick={() => handleOpenForm('freeform')} onContextMenu={e => handleTabContextMenu('freeform', e)} data-label="Freeform" title={tabsOverflow ? 'Freeform' : undefined}>
               <span className="bs-tab-icon"><FreeformTabIcon /></span>
               <span className="bs-tab-label">Freeform</span>
               {generatingForms.has('freeform') && <span className="tab-gen-dot" />}
@@ -705,31 +717,31 @@ export default function App() {
               <span className="bs-tab-icon"><KeyboardIcon className="bs-ico-sm" /></span>
               <span className="bs-tab-label">Manual</span>
             </button>
-            <button className={`bs-topbar-tab${tab === 'schema_diff' ? ' is-active' : ''}`} onClick={() => handleOpenForm('schema_diff')} onContextMenu={e => handleTabContextMenu('schema_diff', e)} data-label="Diff">
+            <button className={`bs-topbar-tab${tab === 'schema_diff' ? ' is-active' : ''}`} onClick={() => handleOpenForm('schema_diff')} onContextMenu={e => handleTabContextMenu('schema_diff', e)} data-label="Diff" title={tabsOverflow ? 'Diff' : undefined}>
               <span className="bs-tab-icon"><SchemaDiffTabIcon /></span>
               <span className="bs-tab-label">Diff</span>
               {generatingForms.has('schema_diff') && <span className="tab-gen-dot" />}
               {readyTabs.has('schema_diff') && !generatingForms.has('schema_diff') && <span className="tab-ready-badge" />}
             </button>
-            <button className={`bs-topbar-tab${tab === 'conversation' ? ' is-active' : ''}`} onClick={() => handleTabChange('conversation')} onContextMenu={e => handleTabContextMenu('conversation', e)} data-label="Assistant">
+            <button className={`bs-topbar-tab${tab === 'conversation' ? ' is-active' : ''}`} onClick={() => handleTabChange('conversation')} onContextMenu={e => handleTabContextMenu('conversation', e)} data-label="Assistant" title={tabsOverflow ? 'Assistant' : undefined}>
               <span className="bs-tab-icon"><AssistantTabIcon /></span>
               <span className="bs-tab-label">Assistant</span>
               {chatBusy && <span className="tab-gen-dot" />}
               {readyTabs.has('conversation') && !chatBusy && <span className="tab-ready-badge" />}
             </button>
-            <button className={`bs-topbar-tab${tab === 'releases' ? ' is-active' : ''}`} onClick={() => handleTabChange('releases')} onContextMenu={e => handleTabContextMenu('releases', e)} data-label="Releases">
+            <button className={`bs-topbar-tab${tab === 'releases' ? ' is-active' : ''}`} onClick={() => handleTabChange('releases')} onContextMenu={e => handleTabContextMenu('releases', e)} data-label="Releases" title={tabsOverflow ? 'Releases' : undefined}>
               <span className="bs-tab-icon"><ReleaseIcon className="bs-ico-sm" strokeWidth={1.8} /></span>
               <span className="bs-tab-label">Releases</span>
             </button>
-            <button className={`bs-topbar-tab${tab === 'runner' ? ' is-active' : ''}`} onClick={() => setTab('runner')} onContextMenu={e => handleTabContextMenu('runner', e)} data-label="Runner">
+            <button className={`bs-topbar-tab${tab === 'runner' ? ' is-active' : ''}`} onClick={() => setTab('runner')} onContextMenu={e => handleTabContextMenu('runner', e)} data-label="Runner" title={tabsOverflow ? 'Runner' : undefined}>
               <span className="bs-tab-icon"><RunnerTabIcon /></span>
               <span className="bs-tab-label">Runner</span>
             </button>
-            <button className={`bs-topbar-tab${tab === 'commits' ? ' is-active' : ''}`} onClick={() => handleTabChange('commits')} data-label="Commits" data-testid="tab-commits">
+            <button className={`bs-topbar-tab${tab === 'commits' ? ' is-active' : ''}`} onClick={() => handleTabChange('commits')} data-label="Commits" title={tabsOverflow ? 'Commits' : undefined} data-testid="tab-commits">
               <span className="bs-tab-icon"><CommitIcon className="bs-ico-sm" size={14} /></span>
               <span className="bs-tab-label">Commits</span>
             </button>
-            <button className={`bs-topbar-tab${tab === 'settings' ? ' is-active' : ''}`} onClick={() => handleTabChange('settings')} onContextMenu={e => handleTabContextMenu('settings', e)} data-label="Settings">
+            <button className={`bs-topbar-tab${tab === 'settings' ? ' is-active' : ''}`} onClick={() => handleTabChange('settings')} onContextMenu={e => handleTabContextMenu('settings', e)} data-label="Settings" title={tabsOverflow ? 'Settings' : undefined}>
               <span className="bs-tab-icon"><SettingsIcon /></span>
               <span className="bs-tab-label">Settings</span>
             </button>
@@ -789,7 +801,7 @@ export default function App() {
 
       {/* -- Page content -- */}
       <div style={{ minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', flex: 1 }}>
-      <PageErrorBoundary key={tab}>
+      <PageErrorBoundary page={tab}>
         {/* Nothing works before the DBA name and every environment are set up: every tab but Settings shows the setup */}
         {setupGated && (setup.state === 'checking'
           ? <PageLoader icon={<SetupReleaseIcon size={42} />} title="Checking DMCR" sub={setup.envs.length ? `Your DBA name, and is DMCR set up on ${setup.envs.join(' and ')}?` : 'Reading the workspace'} />
@@ -925,6 +937,8 @@ function ProviderPill({ label, model, onClick }: { label: string; model?: string
   return (
     <span
       role="button"
+      className="bs-provider"
+      title={model ? `${label}, ${model}` : label}
       tabIndex={0}
       onClick={onClick}
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') onClick?.(); }}
@@ -937,9 +951,9 @@ function ProviderPill({ label, model, onClick }: { label: string; model?: string
       cursor: 'pointer', transition: 'background 150ms, border-color 150ms',
     }}>
       <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--dm-c-22c55e)', flexShrink: 0, display: 'inline-block' }} />
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+      <span className="bs-provider-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
       {model && (
-        <span style={{
+        <span className="bs-provider-model" style={{
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           color: 'var(--dm-c-818cf8)', fontSize: 9.5, fontWeight: 400,
           borderLeft: '1px solid color-mix(in srgb, var(--dm-c-6366f1) 30%, transparent)', paddingLeft: 5, marginLeft: 1,

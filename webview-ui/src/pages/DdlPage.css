@@ -144,3 +144,15 @@
   .ddl-mode-row, .ddl-col-row, .ddl-col-row.has-custom { flex-wrap: wrap; }
   .ddl-seq-grid { grid-template-columns: 1fr 1fr; }
 }
+
+/* the optional part, folded until it is wanted */
+.ddl-more > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-primary, var(--dm-c-e2e8f0)); list-style: none; }
+.ddl-more > summary::-webkit-details-marker { display: none; }
+.ddl-more > summary::after { content: ''; width: 7px; height: 7px; margin-left: auto; border: solid currentColor; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); opacity: 0.6; }
+.ddl-more[open] > summary { margin-bottom: 12px; }
+.ddl-more[open] > summary::after { transform: rotate(225deg); }
+.ddl-more > summary span { font-weight: 400; font-size: 12px; color: var(--text-secondary, var(--dm-c-94a3b8)); }
+.ddl-section-title { font-size: 13.5px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text-primary, var(--dm-c-e2e8f0)); }
+.ddl-col-label { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.ddl-card { box-shadow: none; }
+.ddl-also { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 2px; font-size: 13px; color: var(--text-secondary, var(--dm-c-94a3b8)); }
