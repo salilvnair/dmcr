@@ -2,18 +2,33 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AUTO_ARCHIVE_DEFAULT, archiveList, dayTitle, finishedStore, localDay, type AutoArchive, type Catalog } from '../releases/board';
 import { InfoCircleIcon, ArchiveIcon, SegmentedControlView, StepperInputView, ToggleSwitchView, ButtonView, SelectInputView, CheckCircleIcon, ModalView, TextInputView, RefreshIcon, WarningTriangleIcon } from '@salilvnair/dui';
 import { ListsIcon } from './icons';
-import { PAGE_SIZES, DEFAULT_PAGE_SIZE, setPageSize, usePageSize } from '../../services/listPrefs';
+import { PAGE_SIZES, DEFAULT_DEPLOYMENTS_SIZE, DEFAULT_PAGE_SIZE, setDeploymentsPageSize, setPageSize, useDeploymentsPageSize, usePageSize } from '../../services/listPrefs';
 import { postMsg, reloadPage } from '../../vscode';
 import { openTab } from '../../components/UncommittedBanner';
 import './DmcrConfigPanel.css';
 import { FieldHint } from '../../components/FieldHint';
 
-/** Settings > General: app-wide preferences (how DMCR Web itself behaves, not your databases). */
-export function ListsPanel() {
-  const saved = usePageSize();
+function PageSizeRow({ label, hint, saved, standard, onSave }: { label: string; hint: string; saved: number; standard: number; onSave: (n: number) => void }) {
   const [size, setSize] = useState(saved);
   useEffect(() => { setSize(saved); }, [saved]);
   const dirty = size !== saved;
+  return (
+    <div className="dc-row">
+      <label className="dc-row-label">{label}<FieldHint title={label} text={hint} /></label>
+      <div className="dc-row-ctl dc-inline">
+        <span style={{ width: 170 }}>
+          <SelectInputView size="md" width="100%" value={String(size)} onChange={v => setSize(Number(v))}
+            options={PAGE_SIZES.map(n => ({ value: String(n), label: `${n} rows${n === standard ? ' (default)' : ''}` }))} />
+        </span>
+        <ButtonView label={dirty ? 'Save' : 'Saved'} variant={dirty ? 'primary' : 'ghost'} accentColor="var(--dm-c-6366f1)" disabled={!dirty}
+          iconLeft={dirty ? undefined : <CheckCircleIcon size={13} />} onClick={() => onSave(size)} />
+      </div>
+    </div>
+  );
+}
+
+/** Settings > General: app-wide preferences (how DMCR Web itself behaves, not your databases). */
+export function ListsPanel() {
   return (
     <div className="bs-settings-pane dc-pane">
       <div className="dc-title">
@@ -25,20 +40,11 @@ export function ListsPanel() {
       <section className="dc-card">
         <div className="dc-card-head">
           <span className="dc-card-icon"><ListsIcon width={15} height={15} /></span>
-          <div className="dc-card-titles"><b>Long lists</b><span>Rows per page in Releases, Runner results and previews</span></div>
+          <div className="dc-card-titles"><b>Long lists</b><span>Rows per page</span></div>
         </div>
         <div className="dc-card-body">
-          <div className="dc-row">
-            <label className="dc-row-label">Rows per page<FieldHint title="Rows per page" text="Lists longer than this get search, filters and page numbers; each list's footer can still show more" /></label>
-            <div className="dc-row-ctl dc-inline">
-              <span style={{ width: 170 }}>
-                <SelectInputView size="md" width="100%" value={String(size)} onChange={v => setSize(Number(v))}
-                  options={PAGE_SIZES.map(n => ({ value: String(n), label: `${n} rows${n === DEFAULT_PAGE_SIZE ? ' (default)' : ''}` }))} />
-              </span>
-              <ButtonView label={dirty ? 'Save' : 'Saved'} variant={dirty ? 'primary' : 'ghost'} accentColor="var(--dm-c-6366f1)" disabled={!dirty}
-                iconLeft={dirty ? undefined : <CheckCircleIcon size={13} />} onClick={() => setPageSize(size)} />
-            </div>
-          </div>
+          <PageSizeRow label="Most lists" hint="Releases, Runner results and previews. Lists longer than this get search, filters and page numbers; each list's footer can still show more" saved={usePageSize()} standard={DEFAULT_PAGE_SIZE} onSave={setPageSize} />
+          <PageSizeRow label="Deployments" hint="Releases > Deployments: everything that ran, newest first" saved={useDeploymentsPageSize()} standard={DEFAULT_DEPLOYMENTS_SIZE} onSave={setDeploymentsPageSize} />
         </div>
       </section>
 
@@ -83,7 +89,7 @@ function ArchiveCard() {
     <section className="dc-card" data-testid="archive-settings">
       <div className="dc-card-head">
         <span className="dc-card-icon"><ArchiveIcon size={15} /></span>
-        <div className="dc-card-titles"><b>Archive finished releases</b><span>A release moves to Archived by itself once every change is on every environment it goes to. Nothing is deleted. The same for the whole team (releases.json).</span></div>
+        <div className="dc-card-titles"><b>Archive finished releases</b><span>A release moves to Archived by itself once its date has passed and every change is on every environment it goes to. Nothing is deleted. The same for the whole team (releases.json).</span></div>
       </div>
       <div className="dc-card-body">
         <div className="dc-row">

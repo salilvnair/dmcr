@@ -67,8 +67,9 @@ export async function handleSettingsMessage(ctx: HandlerContext, msg: Message): 
 
     /* ── Settings › Lists: rows per page of long lists ── */
     case "saveListPrefs": {
-      const lp = msg.payload as { pageSize?: unknown } | undefined;
-      if (lp && [10, 15, 20, 25, 50, 100].includes(Number(lp.pageSize))) await ctx.extensionContext?.globalState.update('dmcr.listPrefs', { pageSize: Number(lp.pageSize) });
+      const lp = msg.payload as { pageSize?: unknown; deploymentsPageSize?: unknown } | undefined;
+      const ok = (n: unknown) => [10, 15, 20, 25, 50, 100].includes(Number(n));
+      if (lp && ok(lp.pageSize)) await ctx.extensionContext?.globalState.update('dmcr.listPrefs', { pageSize: Number(lp.pageSize), ...(ok(lp.deploymentsPageSize) ? { deploymentsPageSize: Number(lp.deploymentsPageSize) } : {}) });
       return true;
     }
 

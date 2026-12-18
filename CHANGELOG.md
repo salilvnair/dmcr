@@ -4,6 +4,40 @@ All notable changes to the DMCR extension are documented here.
 
 ---
 
+## [1.4.0] — 2026-12-18
+
+### Added
+
+- **Releases**: Edit and Delete on every release and project row. Deleting a project keeps its changes (they move to No project, with Undo); what is deployed cannot be deleted, and what is fully deployed cannot be edited. A release counts as finished only from its date on.
+- **Releases**: the bar for ticked rows is as wide as the table and can be dragged anywhere; more room at the sides.
+- **Deploy popup**: the list of changes shows at once. A dry run only runs when you click **Dry run**, next to Deploy; the deploy makes the same checks first either way.
+- **Settings › DMCR Config › Git**: shows the remote and branches the repository really has. Connect signs in over HTTPS (in the browser) or uses the SSH key, and says what to do when it fails. Opening Settings no longer writes the remote.
+- **Settings › SQL Policies**: full width, rebuilt.
+- **Hotfix from prod** (Releases > New). Pick the function or view, or write
+  other SQL. DMCR starts from what prod runs now, tries the fix there and undoes
+  it, then deploys it to prod first after you type the environment's name. It
+  stays marked until test has it too. When a project on test changed the same
+  function, DMCR merges the two and keeps that project off prod until it has.
+- **The full log of a deploy** in the Releases popup, like in the Runner tab: every
+  step, query and the SQL sent, live. Open or fold it, hide the debug lines, or
+  copy it. A failed run is open by itself.
+- **Releases > Deployments:** everything that ran on every environment, newest
+  first: when, where, who, each change with its time or error, and the full log
+  when it ran on this PC. Release, project and type (Hotfix, Merge, Bug fix…) of each,
+  a Hotfixes filter, and a button to pick the columns. 50 per page, or what you set in
+  Settings > General.
+- A refused deploy has **Merge them**, which opens the merge.
+- **Add project** at the bottom of every opened release.
+- Runner: `deploy --only <id> --hotfix`, for a change whose meta.json says
+  `"hotfix": { "env": "prod" }`. Every other change still has to run on test first.
+
+### Fixed
+
+- `f(int)` in one change and `f(integer)` in another are the same function for
+  the conflict check.
+
+---
+
 ## [1.3.0] — 2026-12-15
 
 ### Added

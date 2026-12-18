@@ -1,0 +1,20 @@
+/* Settings › SQL Policies: the full width, one card for the rules and one for the examples */
+.sp { --sp-line: color-mix(in srgb, var(--dm-c-ffffff) 8%, transparent); display: flex; flex-direction: column; gap: 14px; padding: 20px 24px; color: var(--text-primary, var(--dm-c-e2e8f0)); }
+[data-theme='light'] .sp { --sp-line: color-mix(in srgb, var(--dm-c-000000) 11%, transparent); }
+.sp-head { display: flex; align-items: center; gap: 12px; }
+.sp-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
+.sp-head p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text-muted, var(--dm-c-94a3b8)); }
+.sp-icon { display: inline-grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 10px; color: var(--dm-c-a5b4fc); background: color-mix(in srgb, var(--dm-c-6366f1) 14%, transparent); }
+.sp-card { border: 1px solid var(--sp-line); border-radius: 12px; overflow: hidden; background: color-mix(in srgb, var(--dm-c-6366f1) 3%, transparent); }
+.sp-add { display: flex; align-items: center; gap: 8px; padding: 14px; }
+.sp-add > :first-child, .sp-row > :has(input) { flex: 1; min-width: 0; }
+.sp-add button { flex: none; white-space: nowrap; }
+.sp-row { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 6px 14px; border-top: 1px solid var(--sp-line); }
+.sp-row:hover { background: color-mix(in srgb, var(--dm-c-6366f1) 6%, transparent); }
+.sp-text { flex: 1; min-width: 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.sp-num { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; margin-right: 4px; border-radius: 50%; font-size: 11px; font-weight: 700; color: var(--dm-c-a5b4fc); background: color-mix(in srgb, var(--dm-c-6366f1) 16%, transparent); }
+[data-theme='light'] :is(.sp-num, .sp-icon) { color: var(--dm-c-4f46e5, #4f46e5); }
+.sp-title { padding: 12px 14px; font-size: 13px; font-weight: 700; }
+.sp-empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 26px 14px; border-top: 1px solid var(--sp-line); font-size: 12.5px; color: var(--text-muted, var(--dm-c-94a3b8)); }
+.sp-empty b { font-size: 13px; color: var(--text-primary, var(--dm-c-e2e8f0)); }
+.sp-foot { margin: 0; font-size: 12px; color: var(--text-muted, var(--dm-c-94a3b8)); }

@@ -388,7 +388,7 @@ cat > /tmp/hcc/node <<'EOF'
 { printf 'ARGV'; printf ' %s' "$@"; echo; echo "ENV ELECTRON_RUN_AS_NODE=${ELECTRON_RUN_AS_NODE:-} PGPASSWORD=${PGPASSWORD:+leaked} DMCR_CONN=${DMCR_CONN:+leaked}"; } >> /tmp/hcc.log
 if [[ -f /tmp/hcc_fail ]]; then printf 'cannot read the changes folder\nmore detail\n' >&2; exit 2; fi
 if [[ -f /tmp/hcc_garbage ]]; then echo 'not json'; exit 0; fi
-ids=",$5,"
+ids=",$7,"   # --changes DIR --env ENV --ids IDS
 if grep -qs '"merges"' "$3"/*/meta.json || [[ "$ids" != *,003_b_price_label,* && "$ids" != *,004_b_price_label_currency_first,* ]]; then
     echo '{"conflicts":[]}'; exit 0
 fi
@@ -405,7 +405,7 @@ ok "$(PGPASSWORD=dmcrtest ccrun deploy)" 1 "deploy is refused"
 ok "$(has "$CC_MSG1")" 1 "with the conflict message"
 ok "$(reg_cc)" 0 "nothing was applied"
 ok "$(q "SELECT to_regprocedure('public.price_label(numeric)') IS NULL AND to_regclass('public.h_cca') IS NULL;")" t "no function or table was created"
-ok "$(grep -c '^ARGV /runner/dmcr_conflicts.cjs --changes /hwork/changes --ids 003_b_price_label,004_b_price_label_currency_first,005_a_other$' /tmp/hcc.log)" 1 "the helper gets --changes and the plan's ids in order"
+ok "$(grep -c '^ARGV /runner/dmcr_conflicts.cjs --changes /hwork/changes --env [a-z]* --ids 003_b_price_label,004_b_price_label_currency_first,005_a_other$' /tmp/hcc.log)" 1 "the helper gets --changes and the plan's ids in order"
 ok "$(grep -c '^ENV ELECTRON_RUN_AS_NODE=1 PGPASSWORD= DMCR_CONN=$' /tmp/hcc.log)" 1 "with ELECTRON_RUN_AS_NODE=1 and no PGPASSWORD or DMCR_CONN"
 ok "$(grep -c 'deploy_lock\|Evaluating change' /tmp/hout.txt /tmp/herr.txt | awk -F: '{s+=$2} END {print s}')" 0 "refused before the lock and before any change"
 ok "$(ccrun deploy --dry-run)" 1 "deploy --dry-run is refused"
@@ -517,7 +517,7 @@ cat > /tmp/hcc/node2 <<'EOF'
 #!/bin/bash
 { printf 'ARGV'; printf ' %s' "$@"; echo; } >> /tmp/hcc.log
 ids=""
-if [[ "$5" == "-" ]]; then ids="$(cat)"; printf 'STDIN %s\n' "$(printf '%s' "$ids" | tr ',' '\n' | grep -c .)" >> /tmp/hcc.log; else ids="$5"; fi
+if [[ "$7" == "-" ]]; then ids="$(cat)"; printf 'STDIN %s\n' "$(printf '%s' "$ids" | tr ',' '\n' | grep -c .)" >> /tmp/hcc.log; else ids="$7"; fi
 if [[ ",$ids," == *,351_b_price_badge_currency_first,* ]]; then
   echo '{"conflicts":[{"object":"price_badge(numeric)","label":"both added","ours":{"change_id":"350_b_price_badge","project":"B"},"theirs":{"change_id":"351_b_price_badge_currency_first","project":"B"}}]}'
 else echo '{"conflicts":[]}'; fi

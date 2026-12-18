@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
-  ButtonView, CheckboxView, CheckIcon, WarningTriangleIcon, CloseIcon, FolderIcon, FolderOpenIcon, IconButtonView, PlusIcon,
+  ButtonView, CheckboxView, CheckIcon, CheckCircleIcon, WarningTriangleIcon, CloseIcon, FolderIcon, FolderOpenIcon, IconButtonView, PlusIcon,
   RefreshIcon, SaveIcon, SelectInputView, ConnectIcon, TextInputView, ServerIcon, BranchIcon, ClockIcon,
   LockIcon, SettingsIcon, LayersIcon, ChevronDownIcon, ChevronRightIcon, ShieldAlertIcon, TogglePillView,
 } from '@salilvnair/dui';
@@ -68,6 +68,24 @@ const Row = ({ label, tip, children }: { label: string; tip?: string; children: 
   <div className="dc-row"><label className="dc-row-label">{label}{tip && <FieldHint title={label} text={tip} />}</label><div className="dc-row-ctl">{children}</div></div>
 );
 
+type GitSettings = { repo: boolean; root?: string; remoteUrl: string; current: string; local: string[]; remoteOnly: string[] };
+type RemoteCheck = { ok: boolean; url: string; kind: string; branches?: string[]; problem?: string; message?: string; https?: string; keys?: { file: string; key: string }[] };
+
+/** How the remote answered: connected, or what to do about it */
+function RemoteState({ check, onHttps }: { check: RemoteCheck; onHttps: (url: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  if (check.ok) return <div className="dc-git-note dc-git-note--ok"><CheckCircleIcon size={13} /><span>Connected{check.kind === 'ssh' ? ' with the SSH key of this computer' : ''}: {check.branches?.length ?? 0} branch{check.branches?.length === 1 ? '' : 'es'}.</span></div>;
+  const key = check.keys?.[0], github = /github\.com/i.test(check.url);
+  return (
+    <div className="dc-git-note dc-git-note--bad"><WarningTriangleIcon size={13} />
+      <span>{check.message}{check.problem === 'signin' && ' Press Connect again: the sign-in opens in your browser.'}{key && github && ' Copy its public key and add it to your GitHub account, then press Connect again.'}</span>
+      {key && <ButtonView size="md" variant="secondary" label={copied ? 'Copied' : 'Copy public key'} title={key.file} onClick={() => { void navigator.clipboard?.writeText(key.key).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined); }} />}
+      {key && github && <a className="dc-git-link" href="https://github.com/settings/ssh/new" target="_blank" rel="noreferrer">Add it on GitHub</a>}
+      {check.https && <ButtonView size="md" variant="secondary" label="Use HTTPS instead" title={check.https} onClick={() => onHttps(check.https!)} />}
+    </div>
+  );
+}
+
 export function DmcrConfigPanel({ addToast }: { addToast: (msg: string, type?: ToastData['type']) => void }) {
   const [cfg, setCfg] = useState<DmcrConfigState>({
     env: '', changesDir: '', psqlPath: '', lockTimeout: '30s', statementTimeout: '5min',
@@ -76,8 +94,10 @@ export function DmcrConfigPanel({ addToast }: { addToast: (msg: string, type?: T
     cfgPath: '', gitRemoteUrl: '', gitAutoCommit: false, gitBranch: '',
   });
   const [saving, setSaving] = useState(false);
-  const [remoteBranches, setRemoteBranches] = useState<{ value: string; label: string }[]>([]);
-  const [fetchingBranches, setFetchingBranches] = useState(false);
+  // the repository of the changes folder, and what Connect found
+  const [git, setGit] = useState<GitSettings | null>(null);
+  const [remote, setRemote] = useState<RemoteCheck | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [connTest, setConnTest] = useState<Record<string, TestConnState>>({});
   const [changeFolders, setChangeFolders] = useState<Array<{ name: string; files: string[]; commit?: { hash: string; subject: string; when: string; author: string } }> | null>(null);
   const [changeTotal, setChangeTotal] = useState(0);
@@ -114,17 +134,18 @@ export function DmcrConfigPanel({ addToast }: { addToast: (msg: string, type?: T
           gitAutoCommit:    p.gitAutoCommit    ?? false,
           gitBranch:        p.gitBranch        ?? '',
         }));
-        if (p.gitRemoteUrl) {
-          postMsg({ type: 'fetchGitBranches', payload: { url: p.gitRemoteUrl } });
-        }
+        postMsg({ type: 'getGitSettings' });
       }
-      if (msg?.type === 'gitBranches') {
-        setFetchingBranches(false);
-        const branches: string[] = msg.payload?.branches ?? [];
-        setRemoteBranches(branches.map((b: string) => ({ value: b, label: b })));
+      if (msg?.type === 'gitSettings') {
+        const g = msg.payload as GitSettings;
+        setGit(g);
+        // what the repository really uses, whatever was typed here before
+        if (g.remoteUrl) setCfg(prev => ({ ...prev, gitRemoteUrl: g.remoteUrl }));
       }
+      if (msg?.type === 'gitRemoteChecked') { setConnecting(false); setRemote(msg.payload as RemoteCheck); }
       if (msg?.type === 'dmcrConfigSaved') {
         setSaving(false);
+        postMsg({ type: 'getGitSettings' });
         setCfg(prev => ({
           ...prev,
           cfgPath:         msg.payload?.cfgPath         ?? prev.cfgPath,
@@ -247,6 +268,15 @@ export function DmcrConfigPanel({ addToast }: { addToast: (msg: string, type?: T
       },
     });
   };
+
+  const gitUrl = cfg.gitRemoteUrl.trim();
+  const connect = (url: string) => { setConnecting(true); setRemote(null); postMsg({ type: 'checkGitRemote', payload: { url } }); };
+  const branchOptions = (() => {
+    const local = git?.local ?? [], away = [...new Set([...(remote?.ok ? remote.branches ?? [] : []), ...(git && gitUrl === git.remoteUrl ? git.remoteOnly : [])])].filter(b => !local.includes(b)).sort();
+    const known = [...local, ...away], picked = cfg.gitBranch.trim();
+    return [{ value: '', label: git?.current ? `Current branch (${git.current})` : 'Current branch' }, ...local.map(b => ({ value: b, label: b })), ...away.map(b => ({ value: b, label: `${b} (on the remote only)` })),
+      ...(picked && !known.includes(picked) ? [{ value: picked, label: `${picked} (not found)` }] : [])];
+  })();
 
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -428,18 +458,19 @@ export function DmcrConfigPanel({ addToast }: { addToast: (msg: string, type?: T
       </Card>
 
       <Card icon={<BranchIcon size={15} />} title="Git" hint="Where change folders are committed and pushed">
-        <Row label="Remote URL" tip="HTTPS or SSH URL of the repository; used by auto-commit and /sync">
-          <TextInputView size="md" width="fullWidth" value={cfg.gitRemoteUrl} onChange={e => setCfg(prev => ({ ...prev, gitRemoteUrl: e.target.value }))} placeholder="https://github.com/org/repo.git" spellCheck={false} />
-        </Row>
-        <Row label="Branch" tip="Branch to push to and pull from; empty = the branch you are on">
+        <Row label="Remote URL" tip="HTTPS or SSH address of the repository your changes folder is in. Connect checks it: over HTTPS GitHub opens in your browser to sign in, over SSH the key of this computer is used. Git keeps the sign-in, DMCR does not">
           <div className="dc-inline">
-            {remoteBranches.length > 0
-              ? <SelectInputView size="md" width="100%" options={[{ value: '', label: '(current branch)' }, ...remoteBranches]} value={cfg.gitBranch} onChange={v => setCfg(prev => ({ ...prev, gitBranch: v }))} />
-              : <TextInputView size="md" width="fullWidth" value={cfg.gitBranch} onChange={e => setCfg(prev => ({ ...prev, gitBranch: e.target.value }))} placeholder="current branch" spellCheck={false} />}
-            <ButtonView variant="secondary" iconLeft={fetchingBranches ? undefined : <RefreshIcon size={12} />} loading={fetchingBranches} label="Fetch"
-              disabled={!cfg.gitRemoteUrl.trim() || fetchingBranches} title="Fetch the remote's branches"
-              onClick={() => { setFetchingBranches(true); postMsg({ type: 'fetchGitBranches', payload: { url: cfg.gitRemoteUrl.trim() } }); }} />
+            <TextInputView size="md" width="fullWidth" value={cfg.gitRemoteUrl} onChange={e => { setRemote(null); setCfg(prev => ({ ...prev, gitRemoteUrl: e.target.value })); }} placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git" spellCheck={false} />
+            <ButtonView size="md" variant="secondary" iconLeft={connecting ? undefined : <RefreshIcon size={12} />} loading={connecting} label={connecting ? 'Connecting' : 'Connect'}
+              disabled={!gitUrl || connecting} title="Sign in if needed, and read the branches" onClick={() => connect(gitUrl)} />
           </div>
+          {connecting && /^https:/i.test(gitUrl) && <div className="dc-git-note">If a sign-in page opens in your browser, finish it there.</div>}
+          {remote && <RemoteState check={remote} onHttps={url => { setCfg(prev => ({ ...prev, gitRemoteUrl: url })); connect(url); }} />}
+          {git && !git.repo && <div className="dc-git-note dc-git-note--bad"><WarningTriangleIcon size={13} /><span>The changes folder is not in a git repository yet, so nothing is committed or pushed.</span></div>}
+          {git?.repo && !!gitUrl && gitUrl !== git.remoteUrl && <div className="dc-git-note">{git.remoteUrl ? <>The repository now uses <b>{git.remoteUrl}</b>. Save to change it.</> : 'Save to add it to the repository.'}</div>}
+        </Row>
+        <Row label="Branch" tip="Branch to push to and pull from: the ones on this computer, then the ones only the remote has">
+          <SelectInputView size="md" width="100%" options={branchOptions} value={cfg.gitBranch} onChange={v => setCfg(prev => ({ ...prev, gitBranch: v }))} />
         </Row>
         <Row label="Auto-commit" tip="Commit (with an AI message) and push every new change as soon as it is generated">
           <label className="dc-check"><CheckboxView checked={cfg.gitAutoCommit} onChange={checked => setCfg(prev => ({ ...prev, gitAutoCommit: checked }))} size="md" />Commit and push each new change</label>

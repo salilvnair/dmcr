@@ -21,6 +21,9 @@ import { parsePlanProblems, type ProblemGroup } from '../utils/planProblems';
 import { ChangeIdLabel, ProjectChip, KindChip, PersonChip, ReleaseChip, WarnText } from './runner/views/ChangeIdLabel';
 import './runner/views/CommandViews.css';
 import { ConflictsCard } from './releases/ConflictsCard';
+import { DeploymentsTab } from './releases/DeploymentsTab';
+import { HotfixModal } from './releases/HotfixModal';
+import { RunLog, useRunLog } from '../components/RunLog';
 import { ZeroDowntimeModal } from './releases/ZeroDowntimeModal';
 import { ImportModal } from './releases/ImportModal';
 import { TestPicker } from './runner/views/TestPicker';
@@ -37,6 +40,8 @@ type ChangeRow = {
   environments?: string[];
   /** changes that must be applied first */
   requires?: string[];
+  hotfix?: { env: string; reason?: string };
+  merges?: string[];
   /** lock / safety lint of deploy.sql */
   lint?: LintFinding[];
 };
@@ -76,10 +81,10 @@ function PencilIcon({ size = 13 }: { size?: number }) {
 /** Runs a runner command for this page only (dmcrCaptureResult), never in the Runner terminal. */
 function useCapture() {
   const waiting = useRef(new Map<string, (r: CaptureResult) => void>());
-  const progress = useRef(new Map<string, (text: string) => void>());
+  const progress = useRef(new Map<string, (text: string, ansi?: string) => void>());
   useEffect(() => {
     const handler = (e: MessageEvent) => {
-      if (e.data?.type === 'dmcrCaptureProgress') { progress.current.get(e.data.payload?.captureId)?.(String(e.data.payload?.text ?? '')); return; }
+      if (e.data?.type === 'dmcrCaptureProgress') { progress.current.get(e.data.payload?.captureId)?.(String(e.data.payload?.text ?? ''), e.data.payload?.ansi as string | undefined); return; }
       if (e.data?.type !== 'dmcrCaptureResult') return;
       const r = e.data.payload as CaptureResult;
       progress.current.delete(r.captureId);
@@ -89,12 +94,12 @@ function useCapture() {
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
   }, []);
-  /** onText: what the runner prints while it works (a deploy) */
-  return useCallback((args: string[], onText?: (text: string) => void) => sharedRead(args, () => new Promise<CaptureResult>(resolve => {
+  /** onText: what the runner prints while it works, its debug log included (a deploy and its dry run) */
+  return useCallback((args: string[], onText?: (text: string, ansi?: string) => void) => sharedRead(args, () => new Promise<CaptureResult>(resolve => {
     const captureId = `rel-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     if (onText) progress.current.set(captureId, onText);
     waiting.current.set(captureId, resolve);
-    postMsg({ type: 'runDmcr', payload: { args: [...args, '--json'], captureId } });
+    postMsg({ type: 'runDmcr', payload: { args: [...args, '--json'], captureId, ...(onText ? { verbose: true } : {}) } });
   })), []);
 }
 
@@ -120,6 +125,10 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
   const [ciOpen, setCiOpen] = useState(false);
   const [zdOpen, setZdOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [hotfixOpen, setHotfixOpen] = useState(false);
+  // saved from the hotfix popup: its deploy opens once the page has read the new folder
+  const [hotfixSaved, setHotfixSaved] = useState<{ id: string; env: string; danger: boolean } | null>(null);
+  const [typedEnv, setTypedEnv] = useState('');
   const [committingReleases, setCommittingReleases] = useState(false);
   const isLight = useIsLightTheme();
   // the one-transaction script a DBA runs by hand for a danger_ change (dmcr manual-script)
@@ -172,7 +181,7 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
   const [deleteProject, setDeleteProject] = useState<Project | null>(null);
   const [dropChange, setDropChange] = useState<{ id: string; reason: string } | null>(null);
   const [editChange, setEditChange] = useState<ChangeRow | null>(null);
-  const [preview, setPreview] = useState<{ ask: DeployAsk; args: string[]; added: { id: string; neededBy: string }[]; loading: boolean; changes?: PlanChange[]; dropped?: { change_id: string; reason: string }[]; blocked?: string[]; error?: string; run?: DeployRun } | null>(null);
+  const [preview, setPreview] = useState<{ ask: DeployAsk; args: string[]; added: { id: string; neededBy: string }[]; loading: boolean; /** a dry run has answered */ checked?: boolean; changes?: PlanChange[]; dropped?: { change_id: string; reason: string }[]; blocked?: string[]; error?: string; run?: DeployRun } | null>(null);
   // the dry run refused: pending changes without project / requested by (the failure popup lists them)
   const [deployRefused, setDeployRefused] = useState<DeployRefusal | null>(null);
   const [rollback, setRollback] = useState<RollbackState | null>(null);
@@ -180,6 +189,11 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
   // after a delete or a move: what puts it back, offered with the answer of that save
   const undoNext = useRef<(() => void) | null>(null);
   const capture = useCapture();
+  // what the deploy popup is open for: an answer that comes after it was closed is ignored
+  const openAsk = useRef<DeployAsk | null>(null);
+  openAsk.current = preview?.ask ?? null;
+  // the full log of the deploy popup: its dry runs, then the deploy
+  const log = useRunLog();
 
   /* ── extension data ── */
   useEffect(() => {
@@ -268,9 +282,9 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
     setSaving({ requestId, key, what });
     return requestId;
   };
-  const saveCatalog = (next: Catalog, key: string, what: string) => {
+  const saveCatalog = (next: Catalog, key: string, what: string, changeProjects?: Record<string, string>) => {
     const requestId = startSave(key, what);
-    if (requestId) postMsg({ type: 'saveReleaseCatalog', payload: { catalog: next, requestId } });
+    if (requestId) postMsg({ type: 'saveReleaseCatalog', payload: { catalog: next, requestId, changeProjects } });
   };
   const patchChange = (changeId: string, patch: Record<string, string | string[] | null>) => {
     const requestId = startSave(`change:${changeId}`, 'edit');
@@ -283,6 +297,8 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
   const undoDelete = useRef<(gone: Release[], was: Map<string, string>) => void>(() => undefined);
   undoDelete.current = (gone, was) => saveCatalog({ ...catalog, releases: [...catalog.releases, ...gone.filter(g => !catalog.releases.some(r => r.id === g.id))],
     projects: catalog.projects.map(p => (was.has(p.id) && !p.release ? { ...p, release: was.get(p.id) } : p)) }, 'releases', 'edit');
+  const undoProject = useRef<(gone: Project, ids: string[]) => void>(() => undefined);
+  undoProject.current = (gone, ids) => { if (!catalog.projects.some(p => p.id === gone.id)) saveCatalog({ ...catalog, projects: [...catalog.projects, { ...gone, release: catalog.releases.some(r => r.id === gone.release) ? gone.release : '' }] }, 'projects', 'edit', Object.fromEntries(ids.map(id => [id, gone.id]))); };
   /** How far something may be told to go (how many environments): never short of where it already is */
   const stopsFor = (cs: { id: string }[]) => board.order.map((_, i) => i + 1).filter(k => k > board.furthest(cs));
   const upsertRelease = (r: Release, isNew: boolean, oldId?: string) => {
@@ -312,45 +328,82 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
     for (const c of data?.changes ?? []) (m[c.project] ??= []).push(c);
     return m;
   }, [data?.changes]);
+  // the Deployments tab: release, project and type of a change that ran
+  const infoOf = useCallback((id: string) => {
+    const c = board.change.get(id);
+    if (!c) return undefined;
+    const p = board.project.get(c.project), r = p?.release ? catalog.releases.find(x => x.id === p.release) : undefined;
+    return { project: c.project, projectName: p?.name || c.project, type: (p?.type ?? '').toLowerCase(), release: p?.release ?? '', releaseName: r?.name || (p?.release ?? ''), hotfix: !!c.hotfix, merge: !!rowsById.get(id)?.merges?.length };
+  }, [board, catalog, rowsById]);
   const previewProblems = useMemo(() => preview?.blocked?.length ? parsePlanProblems(preview.blocked) : null, [preview?.blocked]);
-  /** A dry run of what a rocket, a project or the ticked changes would deploy: the changes they require come along */
-  const openPreview = async (ask: DeployAsk) => {
+  /** What a rocket, a project or the ticked changes would deploy: the changes they require come along. Nothing runs yet. */
+  const openPreview = (ask: DeployAsk) => {
     const { ids, added } = board.withRequired(ask.ids, ask.env);
-    const args = [...(ask.scope && !added.length ? ask.scope : ['--only', ids.join(',')]), '--env', ask.env];
-    setPreview({ ask, args, added, loading: true });
-    const r = await capture(['deploy', ...args, '--dry-run']);
+    // a hotfix goes before the environment it normally comes from: only said with the list of changes
+    const jumps = ids.some(id => board.jumps(id, ask.env));
+    const args = [...(ask.scope && !added.length && !jumps ? ask.scope : ['--only', ids.join(',')]), ...(jumps ? ['--hotfix'] : []), '--env', ask.env];
+    setTypedEnv('');
+    // from what the board knows; a dry run or the deploy says the same or corrects it
+    const expected = ids.map(id => { const c = board.change.get(id), row = data?.changes.find(x => x.id === id); return { change_id: id, project: c?.project, release: board.project.get(c?.project ?? '')?.release, kind: row ? kindOf(row) : undefined }; });
+    log.reset();
+    setPreview({ ask, args, added, loading: false, changes: expected });
+  };
+
+  /** The dry run of the open deploy popup, when asked for */
+  const runDry = async () => {
+    if (!preview) return;
+    const { ask, args } = preview, mine = () => openAsk.current === ask;
+    const put = (v: Partial<NonNullable<typeof preview>>) => setPreview(x => (x?.ask === ask ? { ...x, ...v } : x));
+    put({ loading: true, checked: false, error: undefined, blocked: undefined });
+    log.start(['deploy', ...args, '--dry-run'], true);
+    const r = await capture(['deploy', ...args, '--dry-run'], (text, ansi) => { if (mine()) log.add(text, ansi); });
+    if (!mine()) return;
+    log.end(r.exitCode === 0);
     const d = r.data as { status?: string; changes?: PlanChange[]; dropped?: { change_id: string; reason: string }[]; blocked?: string[]; message?: string; code?: string };
     const refusal = deployRefusalOf(d, ask.env);
     if (refusal) { setPreview(null); setDeployRefused(refusal); return; }
     // blocked: what the real deploy would refuse (promotion gate, edited applied files, order, requires, sign-off)
-    if (r.exitCode === 0 && (d.status === 'dry_run' || d.status === 'ok')) setPreview({ ask, args, added, loading: false, changes: d.changes ?? [], dropped: d.dropped ?? [], blocked: (d.blocked ?? []).filter(Boolean) });
-    else setPreview({ ask, args, added, loading: false, error: errorText(r) });
+    if (r.exitCode === 0 && (d.status === 'dry_run' || d.status === 'ok')) put({ loading: false, checked: true, changes: d.changes ?? [], dropped: d.dropped ?? [], blocked: (d.blocked ?? []).filter(Boolean) });
+    else put({ loading: false, error: errorText(r) });
   };
 
-  /** Runs the previewed deploy here: each change ticks off as the runner applies it */
+  /** Runs the deploy of the popup here, dry run or not (the runner makes the same checks first): each change ticks off as the runner applies it */
   const runDeploy = async () => {
     if (!preview) return;
     const plan = new Set((preview.changes ?? []).map(c => c.change_id));
     const put = (fn: (r: DeployRun) => DeployRun) => setPreview(x => (x ? { ...x, run: fn(x.run ?? { state: 'running', applied: [] }) } : x));
     put(() => ({ state: 'running', applied: [] }));
-    const r = await capture(['deploy', ...preview.args], text => {
+    log.start(['deploy', ...preview.args]);
+    const r = await capture(['deploy', ...preview.args], (text, ansi) => {
+      log.add(text, ansi);
       for (const line of text.split(/\r?\n/)) {
         const on = /Evaluating change: (\S+)/.exec(line)?.[1], ok = /(\S+) applied successfully/.exec(line)?.[1];
         if (ok && plan.has(ok)) put(x => (x.applied.includes(ok) ? x : { ...x, applied: [...x.applied, ok], now: x.now === ok ? undefined : x.now }));
         else if (on && plan.has(on)) put(x => ({ ...x, now: on }));
       }
     });
+    log.end(r.exitCode === 0);
+    // refused before anything ran
+    const refusal = deployRefusalOf(r.data, preview.ask.env);
+    if (refusal) { setPreview(null); setDeployRefused(refusal); return; }
     const d = r.data as { changes?: { change_id: string; status: string; error?: string }[]; message?: string } | null;
     const done = (d?.changes ?? []).filter(c => c.status === 'success').map(c => c.change_id), bad = (d?.changes ?? []).find(c => /^fail/.test(c.status));
     put(x => ({ state: r.exitCode === 0 ? 'done' : 'failed', applied: [...new Set([...x.applied, ...done])], failed: r.exitCode === 0 ? undefined : bad?.change_id ?? x.now, error: r.exitCode === 0 ? undefined : cleanRun(bad?.error ?? errorText(r)) }));
     void refreshStatus();
   };
 
+  useEffect(() => {
+    if (!hotfixSaved || !board.change.has(hotfixSaved.id)) return;
+    const { id, env, danger } = hotfixSaved;
+    setHotfixSaved(null);
+    if (danger) void openManualScript(id, env); else openPreview({ title: id, env, ids: [id], waiting: 0, never: 0 });
+  }, [hotfixSaved, board]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Finished releases archive by themselves (Settings > General: how many days after their date; releases.json
   // "settings"), once per reading of the environments. One taken out of the archive by hand (keep_active) stays.
   const autoArchived = useRef<unknown>(null);
   useEffect(() => {
-    if (board.loaded && !loadingStatus && data?.catalog) finishedStore.set(board.waitingForArchive());
+    if (board.loaded && !loadingStatus && data?.catalog) finishedStore.set(board.waitingForArchive(localDay()));
     if (!board.loaded || loadingStatus || saving || !data?.catalog || !data.dbaName || autoArchived.current === history) return;
     autoArchived.current = history;
     const day = localDay();
@@ -395,7 +448,7 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
     patchProjects(p => (set.has(p.id) ? { ...p, release: to } : p), 'move', ids.length === 1 ? `project:${ids[0]}` : undefined);
   };
   const act: BoardActions = {
-    deploy: d => void openPreview(d),
+    deploy: d => openPreview(d),
     approve: (env, ids, release) => setApproving({ env, ids, release }),
     manualScript: (id, env) => void openManualScript(id, env),
     markApplied: (id, env) => setMarkApplied({ id, env }),
@@ -411,6 +464,7 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
         : { ...r, archived: undefined, archived_at: undefined, archived_auto: undefined, keep_active: board.finished(board.changesIn(r.id)) || undefined })) }, ids.length === 1 ? `release:${ids[0]}` : 'releases', 'archive');
     },
     deleteReleases: setDeleting,
+    deleteProject: id => setDeleteProject(catalog.projects.find(p => p.id === id) ?? null),
     moveProjects,
     setLimit: (kind, id, envs) => {
       if (kind === 'change') { patchChange(id, { environments: envs ?? null }); return; }
@@ -428,10 +482,20 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
     undoNext.current = () => undoDelete.current(gone, was);
     saveCatalog({ ...catalog, releases: catalog.releases.filter(r => !ids.includes(r.id)), projects: catalog.projects.map(p => (was.has(p.id) ? { ...p, release: '' } : p)) }, 'releases', 'delete');
   };
+  const removeProject = (p: Project) => {
+    const ids = board.changesOf(p.id).map(c => c.id);
+    undoNext.current = () => undoProject.current(p, ids);
+    saveCatalog({ ...catalog, projects: catalog.projects.filter(x => x.id !== p.id) }, `project:${p.id}`, 'delete', Object.fromEntries(ids.map(id => [id, ''])));
+  };
   // what runs by hand (danger_) and could run now, per environment
   const byHand = order.map(env => ({ env, ids: data.changes.filter(c => c.danger && board.state(c, env) === 'manual' && board.applied[env]).map(c => c.id) })).filter(x => x.ids.length);
   const testable = order.filter(e => e !== prodEnv);
+  const toSync = board.hotfixesToSync();
+  const hotfixOf = (id: string) => (conflicts?.conflicts ?? []).filter(c => c.hotfix && c.ours.changeId === id);
+  // rolling one of these back where the hotfix is puts back the lines from before the hotfix
+  const losesFix = (ids: string[], env: string) => (conflicts?.conflicts ?? []).filter(c => c.hotfix?.env === env && ids.includes(c.theirs.changeId) && !ids.includes(c.ours.changeId) && board.applied[env]?.has(c.ours.changeId)).map(c => `${c.theirs.changeId} goes back to the ${c.object} from before the hotfix ${c.ours.changeId}: make the hotfix again after this.`);
   const importFrom = testEnv && testEnv !== prodEnv ? testEnv : '';
+  const jumping = !!preview?.args.includes('--hotfix');
   return (
     <div className={`rl-page${fullLoad ? ' rl-page--loading' : ''}${saving ? ' rl-page--saving' : ''}`}>
       <div className="rl-head">
@@ -440,20 +504,21 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
           {data.dbaName && <ChipView size="md" icon={<UserCheckIcon size={13} />} label={`DBA: ${data.dbaName}`} color="var(--dm-c-22c55e)" onClick={onOpenSettings} />}
         </div>
         <div className="rl-head-actions">
+          <ButtonView variant="primary" accentColor="var(--dm-c-6366f1)" iconLeft={<PlusIcon size={13} />} label="New" disabled={locked} title={lockedWhy} onClick={e => setTools({ el: e.currentTarget as HTMLElement, which: 'new' })} />
+          <ButtonView variant="secondary" iconLeft={<SettingsIcon size={13} />} label="Tools" onClick={e => setTools({ el: e.currentTarget as HTMLElement, which: 'tools' })} />
+          <ButtonView variant="ghost" iconLeft={<RefreshIcon size={13} />} label="Refresh" loading={loadingStatus} onClick={() => { invalidateRunnerReads(); postMsg({ type: 'getReleaseData' }); void refreshStatus(); }} />
           {data.releasesUncommitted && (
             <ButtonView {...(isLight ? { variant: 'primary' as const, accentColor: 'var(--dm-c-22c55e)' } : { variant: 'secondary' as const, color: 'var(--dm-c-4ade80)' })} iconLeft={<GithubMarkIcon size={13} />} loading={committingReleases}
               label={committingReleases ? 'Committing…' : 'Commit releases.json'} disabled={committingReleases}
               title="Releases, projects, not-going and moves are saved to releases.json; commit it (and push when the repository has a remote)"
               onClick={() => { setCommittingReleases(true); postMsg({ type: 'commitReleases', payload: { requestId: `commit-releases-${Date.now()}` } }); }} />
           )}
-          <ButtonView variant="ghost" iconLeft={<RefreshIcon size={13} />} label="Refresh" loading={loadingStatus} onClick={() => { invalidateRunnerReads(); postMsg({ type: 'getReleaseData' }); void refreshStatus(); }} />
-          <ButtonView variant="secondary" iconLeft={<SettingsIcon size={13} />} label="Tools" onClick={e => setTools({ el: e.currentTarget as HTMLElement, which: 'tools' })} />
-          <ButtonView variant="primary" accentColor="var(--dm-c-6366f1)" iconLeft={<PlusIcon size={13} />} label="New" disabled={locked} title={lockedWhy} onClick={e => setTools({ el: e.currentTarget as HTMLElement, which: 'new' })} />
         </div>
       </div>
-      <ContextMenuView open={!!tools} anchorEl={tools?.el ?? null} onClose={() => setTools(null)} width="lg" align="right" items={tools?.which === 'new' ? [
+      <ContextMenuView open={!!tools} anchorEl={tools?.el ?? null} onClose={() => setTools(null)} width="lg" align="left" items={tools?.which === 'new' ? [
         { id: 'release', label: 'Release', description: 'A date you ship on, or a test only one', icon: <CalendarIcon size={13} />, onClick: newRelease },
         { id: 'project', label: 'Project', description: 'Work that goes out together', icon: <PackageDependencyIcon size={13} />, onClick: () => newProject(firstRelease()) },
+        ...(prodEnv && data.promoteFrom?.[prodEnv] ? [{ id: 'hotfix', label: `Hotfix from ${prodEnv}`, description: `Fix what ${prodEnv} runs, before ${testEnv}`, icon: <ShieldAlertIcon size={13} />, danger: true, onClick: () => setHotfixOpen(true) }] : []),
         { id: 'zd', label: 'Zero-downtime change', description: catalog.projects.length ? 'Rename or retype without locking the table' : 'Add a project first', icon: <SplitVerticalIcon size={13} />, disabled: !catalog.projects.length, onClick: () => setZdOpen(true) },
       ] : [
         { id: 'rb', label: 'Roll back', description: 'Releases, projects or only some kinds', icon: <UndoIcon size={13} />, disabled: locked || !catalog.projects.length, onClick: () => openRollback('project') },
@@ -494,6 +559,16 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
       ) : (
         <div key={e} className="rl-notice rl-notice--warn"><WarningTriangleIcon size={13} /><span><b>{e}</b> could not be read: {errors[e]}</span></div>
       )))}
+      {toSync.map(({ change, on, missing }) => {
+        const env = missing[0], cs = hotfixOf(change.id), todo = cs.find(c => !c.resolved), merges = cs.map(c => c.resolved?.changeId ?? '').filter(id => id && !board.applied[env]?.has(id));
+        return (
+          <div key={change.id} className="rl-notice rl-notice--error" data-testid="rl-hotfix-sync"><ShieldAlertIcon size={14} />
+            <span><b className="rl-mono">{change.id}</b> is on {on}, not on {missing.join(' or ')}. {todo ? <>{todo.theirs.project} changes <code>{todo.object}</code> too: merge them first, so {env} keeps both.</> : merges.length ? `It is merged: deploy both to ${env}.` : `Deploy it to ${env} too.`}</span>
+            {todo ? <ButtonView variant="secondary" color="var(--dm-c-f87171)" label="Merge" disabled={locked} onClick={() => window.dispatchEvent(new CustomEvent('dmcr:open-conflict', { detail: todo.id }))} />
+              : <ButtonView variant="secondary" color="var(--dm-c-f87171)" iconLeft={<RocketLaunchIcon size={12} />} label={`Sync to ${env}`} disabled={locked} onClick={() => openPreview({ title: change.id, env, ids: [change.id, ...new Set(merges)], waiting: 0, never: 0 })} />}
+          </div>
+        );
+      })}
       {byHand.map(({ env, ids }) => (
         <div key={env} className="rl-notice rl-notice--warn"><ShieldAlertIcon size={13} /><span><b>{plural(ids.length, 'change')} to run by hand on {env}</b> (danger_): a deploy never runs {ids.length === 1 ? 'it' : 'them'}.</span>
           <ButtonView variant="secondary" color="var(--dm-c-fbbf24)" label="Show" onClick={() => setAllManual(env)} /></div>
@@ -502,6 +577,7 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
       <ReleasesBoard board={board} rows={rowsById} testEnv={testEnv} errors={errors} approvals={approvals} today={today} lockedWhy={lockedWhy} savingKey={saving?.key}
         conflictProjects={conflictIds} conflictCount={openConflicts} act={act}
         conflicts={<ConflictsCard visible={visible} dbaName={data.dbaName} onReport={setConflicts} onChanged={() => postMsg({ type: 'getReleaseData' })} />}
+        runs={<DeploymentsTab envs={order} prod={prodEnv} capture={capture} openFiles={ids => setViewing({ ids })} info={infoOf} version={history} />}
         empty={(
           <div className="rl-steps">
             {([
@@ -526,6 +602,8 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
 
       {ciOpen && <CiSetupModal onClose={() => setCiOpen(false)} />}
       {importOpen && <ImportModal envs={data.envs} prodEnv={prodEnv} projects={catalog.projects} onClose={() => setImportOpen(false)} onDone={() => { postMsg({ type: 'getReleaseData' }); void refreshStatus(); }} />}
+      {hotfixOpen && <HotfixModal envs={data.envs} prodEnv={prodEnv} promoteFrom={data.promoteFrom ?? {}} order={order} catalog={catalog} today={today} dbaName={data.dbaName} onClose={() => setHotfixOpen(false)}
+        onSaved={(id, env, danger, note) => { setHotfixOpen(false); setHotfixSaved({ id, env, danger }); setNotice({ kind: 'ok', text: `${id}: ${note}` }); postMsg({ type: 'getReleaseData' }); postMsg({ type: 'getConflicts' }); }} />}
       {zdOpen && <ZeroDowntimeModal projects={catalog.projects} onClose={() => setZdOpen(false)} onCreated={() => postMsg({ type: 'getReleaseData' })} />}
       {approving && (
         <ApproveModal env={approving.env} release={approving.release} ids={approving.ids} by={data.dbaName} approvals={approvals[approving.env] ?? null} capture={capture}
@@ -544,6 +622,7 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
           onClose={() => setEditRelease(null)}
           onSave={(r, oldId) => { upsertRelease(r, editRelease.isNew, oldId); setEditRelease(null); }}
           stops={stopsFor(editRelease.isNew ? [] : board.changesIn(editRelease.value.id))} order={order} testEnv={testEnv}
+          noDelete={editRelease.isNew ? '' : board.noDelete(board.changesIn(editRelease.value.id))}
           onDelete={editRelease.isNew ? undefined : () => { setDeleting([editRelease.value.id]); setEditRelease(null); }}
         />
       )}
@@ -557,20 +636,23 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
           stops={stopsFor(editProject.isNew ? [] : board.changesOf(editProject.value.id))} order={order} testEnv={testEnv}
           onClose={() => setEditProject(null)}
           onSave={(p, oldId) => { upsertProject(p, editProject.isNew, oldId); setEditProject(null); }}
+          noDelete={editProject.isNew ? '' : board.noDelete(board.changesOf(editProject.value.id))}
           onDelete={editProject.isNew ? undefined : () => { setDeleteProject(editProject.value); setEditProject(null); }}
         />
       )}
       {deleteProject && (
-        <ModalView open size="sm" onClose={() => setDeleteProject(null)} title={`Delete project ${deleteProject.id}`} headerIcon={<TrashIcon size={16} />}
-          subtitle="It is removed from releases.json for every DBA."
+        <ModalView open size="md" onClose={() => setDeleteProject(null)} title={`Delete project ${deleteProject.id}?`} headerIcon={<TrashIcon size={16} />}
+          subtitle="Only the project goes, for every DBA. The work in it stays."
           footerRight={<>
             <ButtonView variant="ghost" label="Cancel" onClick={() => setDeleteProject(null)} />
-            <ButtonView variant="danger" iconLeft={<TrashIcon size={13} />} label="Delete project" onClick={() => {
-              saveCatalog({ ...catalog, projects: catalog.projects.filter(p => p.id !== deleteProject.id) }, `project:${deleteProject.id}`, 'delete');
-              setDeleteProject(null);
-            }} />
+            <ButtonView variant="danger" iconLeft={<TrashIcon size={13} />} label="Delete project" onClick={() => { removeProject(deleteProject); setDeleteProject(null); }} />
           </>}>
-          <div className="rl-hint">There are no changes in it.</div>
+          <div className="rl-confirm">
+            <div className="rl-del-list"><div><b>{deleteProject.id}{deleteProject.name && deleteProject.name !== deleteProject.id ? ` · ${deleteProject.name}` : ''}</b><span>{plural(board.changesOf(deleteProject.id).length, 'change')}</span></div></div>
+            <div className="rl-notice rl-notice--ok rl-notice--flush"><CheckCircleIcon size={13} />
+              <span>{board.changesOf(deleteProject.id).length ? <>{plural(board.changesOf(deleteProject.id).length, 'change')} {board.changesOf(deleteProject.id).length === 1 ? 'is' : 'are'} kept and {board.changesOf(deleteProject.id).length === 1 ? 'moves' : 'move'} to <b>No project</b>. Pick another project before deploying {board.changesOf(deleteProject.id).length === 1 ? 'it' : 'them'}. </> : 'There are no changes in it. '}No change file is removed.</span>
+            </div>
+          </div>
         </ModalView>
       )}
       {editChange && (
@@ -638,33 +720,40 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
           counts={id => [board.projectsOf(id).length, board.changesIn(id).length]}
           onClose={() => setDeleting(null)} onDelete={() => { deleteReleases(deleting); setDeleting(null); }} />
       )}
-      {deployRefused && <DeployRefusedModal {...deployRefused} onClose={() => setDeployRefused(null)} />}
+      {deployRefused && <DeployRefusedModal {...deployRefused} log={<RunLog runs={log.runs} />} onClose={() => setDeployRefused(null)}
+        onMerge={c => { const hit = (conflicts?.conflicts ?? []).find(x => !x.resolved && x.object === c.object && [x.ours.changeId, x.theirs.changeId].sort().join() === [c.ours.change_id, c.theirs.change_id].sort().join()); setDeployRefused(null); window.dispatchEvent(new CustomEvent('dmcr:open-conflict', { detail: hit?.id ?? '' })); }} />}
       {preview && (
-        <ModalView open size="lg" onClose={() => { if (preview.run?.state !== 'running') setPreview(null); }} title={`${preview.run ? { running: 'Deploying', done: 'Deployed', failed: preview.run.applied.length ? 'Stopped deploying' : 'Not deployed:' }[preview.run.state] : 'Deploy'} ${preview.ask.title} to ${preview.ask.env}`} headerIcon={<RocketLaunchIcon size={16} />}
-          subtitle={preview.run ? (preview.run.state === 'running' ? 'Each change runs in its own transaction, verified before it counts.' : preview.run.state === 'done' ? 'Applied and verified.' : 'It stopped at the first change that failed.' + (preview.run.applied.length ? ' The ones before it are applied.' : '')) : 'Dry run: nothing has been applied yet.'}
+        <ModalView open size="xl" onClose={() => { if (preview.run?.state !== 'running') setPreview(null); }} title={`${preview.run ? { running: 'Deploying', done: 'Deployed', failed: preview.run.applied.length ? 'Stopped deploying' : 'Not deployed:' }[preview.run.state] : 'Deploy'} ${preview.ask.title} to ${preview.ask.env}`} headerIcon={<RocketLaunchIcon size={16} />}
+          subtitle={preview.run ? (preview.run.state === 'running' ? 'Each change runs in its own transaction, verified before it counts.' : preview.run.state === 'done' ? 'Applied and verified.' : 'It stopped at the first change that failed.' + (preview.run.applied.length ? ' The ones before it are applied.' : '')) : preview.loading ? 'Dry run: nothing is applied.' : preview.checked ? 'Dry run done: nothing has been applied yet.' : 'Nothing has been applied yet.'}
           footerRight={<>
             <ButtonView variant={preview.run && preview.run.state !== 'running' ? 'primary' : 'ghost'} label={preview.run?.state === 'done' ? 'Done' : 'Close'} disabled={preview.run?.state === 'running'} onClick={() => setPreview(null)} />
             {!preview.run && previewProblems?.runFirstOn && data.envs.includes(previewProblems.runFirstOn) && (
-              <ButtonView variant="secondary" iconLeft={<RocketLaunchIcon size={13} />} label={`Preview deploy to ${previewProblems.runFirstOn}`}
-                onClick={() => void openPreview({ ...preview.ask, env: previewProblems.runFirstOn, waiting: 0 })} />
+              <ButtonView variant="secondary" iconLeft={<RocketLaunchIcon size={13} />} label={`Switch to ${previewProblems.runFirstOn}`}
+                onClick={() => openPreview({ ...preview.ask, env: previewProblems.runFirstOn, waiting: 0 })} />
             )}
-            {!preview.run && !preview.loading && !preview.error && !!preview.changes?.length && !preview.blocked?.length && <ButtonView variant="ghost" label="Run it in the Runner" title="The same deploy, with its full log"
+            {!preview.run && !preview.loading && !preview.error && !!preview.changes?.length && !preview.blocked?.length && !jumping && <ButtonView variant="ghost" label="Run it in the Runner" title="The same deploy, with its full log"
               onClick={() => { const args = ['deploy', ...preview.args]; setPreview(null); onRunInRunner(args); }} />}
-            {(!preview.run || preview.run.state === 'running') && <ButtonView variant={preview.ask.env === prodEnv ? 'danger' : 'primary'} iconLeft={<RocketLaunchIcon size={13} />} label={preview.run ? 'Deploying' : `Deploy to ${preview.ask.env}`} loading={!!preview.run}
-              disabled={!!preview.run || preview.loading || !!preview.error || !preview.changes?.length || !!preview.blocked?.length}
+            {!preview.run && !!preview.changes?.length && <ButtonView variant="secondary" iconLeft={<TestTubeIcon size={13} />} label="Dry run" title="Checks what the deploy would do. Nothing is applied." loading={preview.loading} disabled={preview.loading} onClick={() => void runDry()} />}
+            {(!preview.run || preview.run.state === 'running') && <ButtonView {...(preview.ask.env === prodEnv ? { variant: 'secondary' as const, className: 'dm-soft dm-soft--red' } : { variant: 'primary' as const })} iconLeft={<RocketLaunchIcon size={13} />} label={preview.run ? 'Deploying' : `Deploy to ${preview.ask.env}`} loading={!!preview.run}
+              disabled={!!preview.run || (jumping && typedEnv.trim().toLowerCase() !== preview.ask.env.toLowerCase()) || preview.loading || !!preview.error || !preview.changes?.length || !!preview.blocked?.length}
               title={preview.blocked?.length ? `${preview.ask.env} would refuse this deploy: see why above` : undefined}
               onClick={() => void runDeploy()} />}
           </>}>
-          {preview.loading ? <LoaderView variant="dots" label="Planning" center /> : preview.error ? (
+          {preview.error ? (
             <div className="rl-problem"><ShieldAlertIcon size={14} /><pre>{preview.error}</pre></div>
           ) : (
             <>
               {preview.added.map(a => <div key={a.id} className="rl-warning"><LinkIcon size={14} /><span><b className="rl-mono">{a.neededBy}</b> needs <b className="rl-mono">{a.id}</b>, so it goes too.</span></div>)}
               {previewProblems?.groups.length ? <RefusedBox env={preview.ask.env} groups={previewProblems.groups} /> : null}
-              {preview.run ? <DeployProgress run={preview.run} total={preview.changes?.length ?? 0} env={preview.ask.env} /> : preview.blocked?.length ? null : preview.changes?.length ? (
+              {preview.run ? <DeployProgress run={preview.run} total={preview.changes?.length ?? 0} env={preview.ask.env} /> : preview.blocked?.length ? null : preview.loading ? (
+                <div className="rl-plan-banner rl-plan-banner--go" role="status">
+                  <RocketLaunchIcon size={16} />
+                  <div><b>{plural(preview.changes?.length ?? 0, 'change')} to deploy to {preview.ask.env}</b><span>Dry run working</span></div>
+                </div>
+              ) : preview.changes?.length ? (
                 <div className="rl-plan-banner rl-plan-banner--go">
                   <RocketLaunchIcon size={16} />
-                  <div><b>{preview.changes.length} change{preview.changes.length === 1 ? '' : 's'} will be deployed to {preview.ask.env}</b><span>in this order</span></div>
+                  <div><b>{plural(preview.changes.length, 'change')} will be deployed to {preview.ask.env}</b><span>{preview.checked ? 'Dry run passed, in this order' : 'In this order'}</span></div>
                 </div>
               ) : (
                 <div className="rl-plan-banner rl-plan-banner--done">
@@ -672,6 +761,9 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
                   <div><b>Nothing to deploy</b><span>Everything of {preview.ask.title} that can go is already on {preview.ask.env}.</span></div>
                 </div>
               )}
+              {jumping && !preview.run && !preview.loading && !preview.blocked?.length && <div className="im-box im-box--danger rl-jump" data-testid="rl-jump"><ShieldAlertIcon size={14} /><div>
+                <b>This goes to {preview.ask.env} before {data.promoteFrom?.[preview.ask.env]}.</b> Afterwards it stays marked here until {data.promoteFrom?.[preview.ask.env]} has it too.
+                <label className="hf-typed">Type <b>{preview.ask.env}</b> to deploy<TextInputView size="md" value={typedEnv} placeholder={preview.ask.env} onChange={e => setTypedEnv(e.target.value)} /></label></div></div>}
               <PlanTable changes={preview.changes ?? []} projects={catalog.projects} reasons={previewProblems?.reasons} run={preview.run} />
               {(() => {
                 // lock risks in what this deploy would run
@@ -679,12 +771,13 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
                 return risky.map(x => <LockLintList key={x.id} findings={x.lint} title={`${x.id}: ${x.lint.length} lock risk${x.lint.length === 1 ? '' : 's'}`} />);
               })()}
               {preview.ask.waiting > 0 && <div className="rl-warning"><WarningTriangleIcon size={14} /><span>{plural(preview.ask.waiting, 'change')} not on {data.promoteFrom?.[preview.ask.env]} yet, so left out for now.</span></div>}
-              {preview.ask.never > 0 && !preview.dropped?.length && <div className="rl-warning"><LockIcon size={14} /><span>{plural(preview.ask.never, 'change')} never {preview.ask.never === 1 ? 'goes' : 'go'} to {preview.ask.env}, so left out.</span></div>}
+              {preview.ask.never > 0 && !preview.loading && !preview.dropped?.length && <div className="rl-warning"><LockIcon size={14} /><span>{plural(preview.ask.never, 'change')} never {preview.ask.never === 1 ? 'goes' : 'go'} to {preview.ask.env}, so left out.</span></div>}
               {!!preview.dropped?.length && (
                 <SkippedTable dropped={preview.dropped} changes={data.changes} projects={catalog.projects} />
               )}
             </>
           )}
+          <RunLog runs={log.runs} />
         </ModalView>
       )}
       {rollback && (
@@ -695,7 +788,7 @@ export default function ReleasesPage({ visible, onRunInRunner, onOpenSettings }:
           appliedByProject={Object.fromEntries(catalog.projects.map(p => [p.id, (changesByProject[p.id] ?? []).filter(c => board.applied[rollbackEnv]?.has(c.id)).length]))}
           env={rollbackEnv}
           envs={order} onEnv={e => { setRollbackEnv(e); setRollback(x => (x ? { ...x, previewedKey: undefined, changes: undefined, problems: undefined, warnings: undefined, error: undefined } : x)); }}
-          capture={capture}
+          capture={capture} losesFix={losesFix}
           onRun={args => { setRollback(null); onRunInRunner(args); }}
           onManualRevert={id => void openManualScript(id, rollbackEnv, true)}
         />
@@ -942,7 +1035,7 @@ function RefusedBox({ env, groups }: { env: string; groups: ProblemGroup[] }) {
 
 /** How far the deploy is, while it runs and after */
 function DeployProgress({ run, total, env }: { run: DeployRun; total: number; env: string }) {
-  const n = run.applied.length, head = run.state === 'running' ? `${n} of ${total} applied` : run.state === 'done' ? `${plural(n, 'change')} deployed to ${env}` : `${n} of ${total} applied, then it stopped`;
+  const n = run.applied.length, head = run.state === 'running' ? `${n} of ${total} applied` : run.state === 'done' ? (n ? `${plural(n, 'change')} deployed to ${env}` : `Nothing to deploy: ${env} has it all already`) : `${n} of ${total} applied, then it stopped`;
   return (
     <div className={`rl-run rl-run--${run.state}`} role="status">
       {run.state === 'running' ? <span className="rl-run-spin"><LoaderView variant="spinner" size="sm" /></span> : run.state === 'done' ? <CheckCircleIcon size={18} /> : <WarningTriangleIcon size={18} />}
@@ -1011,11 +1104,11 @@ function SkippedTable({ dropped, changes, projects }: { dropped: { change_id: st
 }
 
 /* ── Release edit ───────────────────────────────────────────────────────── */
-function ReleaseModal({ state, existing, idLock, stops, order, testEnv, onClose, onSave, onDelete }: {
+function ReleaseModal({ state, existing, idLock, stops, order, testEnv, noDelete, onClose, onSave, onDelete }: {
   state: { value: Release; isNew: boolean }; existing: string[];
   /** set: the id cannot change any more, and why */
   idLock?: string;
-  stops: number[]; order: string[]; testEnv: string;
+  stops: number[]; order: string[]; testEnv: string; /** why it cannot be deleted */ noDelete: string;
   onClose: () => void; onSave: (r: Release, oldId?: string) => void; onDelete?: () => void;
 }) {
   const [r, setR] = useState<Release>(state.value);
@@ -1026,7 +1119,7 @@ function ReleaseModal({ state, existing, idLock, stops, order, testEnv, onClose,
     : r.date && !/^\d{4}-\d{2}-\d{2}$/.test(r.date) ? 'Date: YYYY-MM-DD' : '';
   return (
     <ModalView open size="md" bodyStyle={{ overflow: 'visible' }} onClose={onClose} title={state.isNew ? 'New release' : `Release ${state.value.id}`} headerIcon={<CalendarIcon size={16} />}
-      footerLeft={onDelete ? <ButtonView variant="ghost" color="var(--dm-c-f87171)" iconLeft={<TrashIcon size={12} />} label="Delete release" title="Its projects and changes are kept" onClick={onDelete} /> : undefined}
+      footerLeft={onDelete ? <ButtonView variant="ghost" color="var(--dm-c-f87171)" iconLeft={<TrashIcon size={12} />} label="Delete release" disabled={!!noDelete} title={noDelete || 'Its projects and changes are kept'} onClick={onDelete} /> : undefined}
       footerRight={<>
         <ButtonView variant="ghost" label="Cancel" onClick={onClose} />
         <ButtonView variant="primary" label="Save" disabled={!!problem} title={problem || undefined} onClick={() => onSave({ ...r, id }, state.value.id)} />
@@ -1103,9 +1196,9 @@ function WhereField({ value, onChange, stops, order, testEnv, inherited }: {
 }
 
 /* ── Project edit / move / drop ─────────────────────────────────────────── */
-function ProjectModal({ state, releases, types, existing, changeCount, stops, order, testEnv, onClose, onSave, onDelete }: {
+function ProjectModal({ state, releases, types, existing, changeCount, stops, order, testEnv, noDelete, onClose, onSave, onDelete }: {
   state: { value: Project; isNew: boolean }; releases: Release[]; types: string[]; existing: string[]; changeCount: number;
-  stops: number[]; order: string[]; testEnv: string;
+  stops: number[]; order: string[]; testEnv: string; noDelete: string;
   onClose: () => void; onSave: (p: Project, oldId?: string) => void; onDelete?: () => void;
 }) {
   const [p, setP] = useState<Project>(state.value);
@@ -1117,7 +1210,7 @@ function ProjectModal({ state, releases, types, existing, changeCount, stops, or
   return (
     <ModalView open size="md" bodyStyle={{ overflow: 'visible' }} onClose={onClose} title={state.isNew ? 'New project' : `Project ${state.value.id}`} headerIcon={<PackageDependencyIcon size={16} />}
       subtitle={state.isNew ? undefined : `${changeCount} change${changeCount === 1 ? '' : 's'} follow this project to whichever release it is in.`}
-      footerLeft={onDelete ? <ButtonView variant="ghost" color="var(--dm-c-f87171)" iconLeft={<TrashIcon size={12} />} label="Delete project" disabled={changeCount > 0} title={changeCount > 0 ? `It has ${changeCount} change${changeCount === 1 ? '' : 's'}: move ${changeCount === 1 ? 'it' : 'them'} to another project first` : undefined} onClick={onDelete} /> : undefined}
+      footerLeft={onDelete ? <ButtonView variant="ghost" color="var(--dm-c-f87171)" iconLeft={<TrashIcon size={12} />} label="Delete project" disabled={!!noDelete} title={noDelete || (changeCount ? 'Its changes are kept' : undefined)} onClick={onDelete} /> : undefined}
       footerRight={<>
         <ButtonView variant="ghost" label="Cancel" onClick={onClose} />
         <ButtonView variant={dropped ? 'danger' : 'primary'} label={dropped && state.value.status !== 'dropped' ? 'Mark not going' : 'Save'} disabled={!!problem} title={problem || undefined}
@@ -1172,9 +1265,9 @@ const KIND_GROUPS: { title: string; hint: string; color: string; kinds: { id: st
   { title: 'Structure', hint: 'tables, functions, types', color: 'var(--dm-c-818cf8)', kinds: [{ id: 'ddl', label: 'DDL' }, { id: 'function', label: 'Functions' }, { id: 'type', label: 'Types' }] },
 ];
 
-function RollbackModal({ state: s, setState, catalog, appliedByProject, env, envs, onEnv, capture, onRun, onManualRevert }: {
+function RollbackModal({ state: s, setState, catalog, appliedByProject, env, envs, onEnv, capture, losesFix, onRun, onManualRevert }: {
   state: RollbackState; setState: (s: RollbackState | null) => void; catalog: Catalog; appliedByProject: Record<string, number>; env: string; envs: string[]; onEnv: (env: string) => void;
-  capture: (args: string[]) => Promise<CaptureResult>; onRun: (args: string[]) => void;
+  capture: (args: string[]) => Promise<CaptureResult>; losesFix: (ids: string[], env: string) => string[]; onRun: (args: string[]) => void;
   /** the revert script of a manual-only (danger_) change in the pick, to run by hand first */
   onManualRevert: (changeId: string) => void;
 }) {
@@ -1196,7 +1289,7 @@ function RollbackModal({ state: s, setState, catalog, appliedByProject, env, env
     const r = await capture([...args, '--dry-run']);
     const d = r.data as { status?: string; changes?: PlanChange[]; warnings?: string[]; problems?: string[] };
     if (d.status === 'dry_run' || d.status === 'blocked' || d.status === 'nothing_to_revert') {
-      setState({ ...s, loading: false, changes: d.changes ?? [], warnings: d.warnings ?? [], problems: d.problems ?? [], previewedKey: key, error: undefined });
+      setState({ ...s, loading: false, changes: d.changes ?? [], warnings: [...(d.warnings ?? []), ...losesFix((d.changes ?? []).map(c => c.change_id), env)], problems: d.problems ?? [], previewedKey: key, error: undefined });
     } else {
       setState({ ...s, loading: false, error: errorText(r), previewedKey: key });
     }

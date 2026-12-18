@@ -135,6 +135,7 @@ function dmcr {
     $debug       = $false
     $dryRun      = $false
     $allowProd   = $false
+    $hotfixRun   = $false
     $jsonOut     = $false
     $deployTo    = $null
     $testOnly    = $null
@@ -167,6 +168,10 @@ function dmcr {
             }
             { $_ -in @("--allow-prod") } {
                 $allowProd = $true
+                continue
+            }
+            { $_ -in @("--hotfix") } {
+                $hotfixRun = $true
                 continue
             }
             { $_ -in @("--revoke") } {
@@ -241,6 +246,10 @@ function dmcr {
         $scope.Changes = @($testOnly | Select-Object -Unique)
     }
     $scopeActive = Test-ScopeActive $scope
+    # deploy --hotfix: a hotfix for this environment (meta.json "hotfix") may go before the environment it promotes from.
+    # Only with --only, so nothing else slips through with it
+    if ($hotfixRun -and ($command -ne 'deploy' -or $null -eq $testOnly)) { throw "--hotfix goes with deploy --only <change_id>" }
+    $script:HotfixRun = [bool]$hotfixRun
 
     # ---------------- HELP (NO DB) ----------------
     if ($command -in @("help","-h","--help","/?")) {
@@ -326,7 +335,9 @@ function dmcr {
     $env:PGOPTIONS = (@($pgOpts) | Where-Object { $_ }) -join ' '
 
     if ($script:DmcrDebug) {
-        Print-Config $cfg $configPath
+        # the table is for a terminal; in JSON mode stdout holds only the answer
+        if ($jsonOut) { Log-Debug "Config: $configPath, psql: $(if ($cfg.PsqlPath) { $cfg.PsqlPath } else { 'from PATH' }), lock_timeout=$($cfg.LockTimeout), statement_timeout=$($cfg.StmtTimeout), checksum_policy=$($cfg.ChecksumPolicy)" }
+        else { Print-Config $cfg $configPath }
         Log-Debug "Command=$command Arg1=$arg1 Arg2=$arg2"
     }
 
@@ -2081,7 +2092,7 @@ function Show-Help {
     Write-Host ""
     Write-Host "  ╔══════════════════════════════════════════════════════════════════════╗" -ForegroundColor $titleColor
     Write-Host "  ║                                                                      ║" -ForegroundColor $titleColor
-    Write-Host "  ║   DMCR v1.3.0  ─  Database Management & Change Request Tracker       ║" -ForegroundColor $titleColor
+    Write-Host "  ║   DMCR v1.4.0  ─  Database Management & Change Request Tracker       ║" -ForegroundColor $titleColor
     Write-Host "  ║                    for PostgreSQL                                     ║" -ForegroundColor $titleColor
     Write-Host "  ║                                                                      ║" -ForegroundColor $titleColor
     Write-Host "  ╚══════════════════════════════════════════════════════════════════════╝" -ForegroundColor $titleColor
@@ -2166,6 +2177,7 @@ function Show-Help {
     Write-Heading "GLOBAL OPTIONS"
     Write-Host ""
     Write-Cmd "--dry-run              " "(deploy, revertLast, revert <id>, revert to, scoped revert) Show what would run; change nothing."
+    Write-Cmd "--hotfix               " "(deploy --only) Let a hotfix for this environment go before the one it promotes from."
     Write-Cmd "--allow-prod           " "(test only) Allow 'test' against an environment named prod."
     Write-Cmd "--to <id|@tag>         " "(deploy, test) Stop at a specific change_id or release tag. revert to takes its target as an argument."
     Write-Cmd "--release <id>         " "(deploy/revert/status) Only changes whose project is in this release."
@@ -2456,7 +2468,7 @@ function Show-Help {
 
     Write-Host ""
     Write-Host "  ─────────────────────────────────────────────────────────────────" -ForegroundColor $dimColor
-    Write-Host "  DMCR v1.3.0  •  PostgreSQL Management & Change Request  •  Transactional Changes" -ForegroundColor $dimColor
+    Write-Host "  DMCR v1.4.0  •  PostgreSQL Management & Change Request  •  Transactional Changes" -ForegroundColor $dimColor
     Write-Host ""
 }
 
@@ -2834,11 +2846,10 @@ function Invoke-DmcrPsql {
     }
 
     if ($script:DmcrDebug) {
-        Write-Color -m1 "DEBUG   " -m2 "------------------------------------------------------------------------------------------------------------------------------------------" -c1 DarkMagenta -c2 Cyan
+        Write-Color -m1 "DEBUG   " -m2 "------------------------------------------------" -c1 DarkMagenta -c2 Cyan
         Write-Color -m1 "DEBUG   " -m2 " Connecting with: $(Redact-Conn $Conn)" -c1 DarkMagenta -c2 Cyan
         Write-Color -m1 "DEBUG   " -m2 " Using psql executable: $exe" -c1 DarkMagenta -c2 Cyan
-        Write-Color -m1 "DEBUG   " -m2 " Invoking psql with args: $(Format-Args $Args)" -c1 DarkMagenta -c2 Cyan
-        Write-Color -m1 "DEBUG   " -m2 "------------------------------------------------------------------------------------------------------------------------------------------" -c1 DarkMagenta -c2 Cyan
+        Write-Color -m1 "DEBUG   " -m2 "------------------------------------------------" -c1 DarkMagenta -c2 Cyan
     }
 
     # psql writes NOTICEs to stderr. Under Windows PowerShell 5.1 with ErrorActionPreference=Stop,
@@ -3011,6 +3022,7 @@ ROLLBACK;
 "@
         [System.IO.File]::WriteAllText($tmp, $content, $script:Utf8NoBom)
         Log-Debug "PSQL verify-tx (rollback): $File (wrapper: $tmp)"
+        Log-Debug "SQL sent:`n$content"
 
         $psqlOut = @(Invoke-DmcrPsql -Conn $cfg.Conn -Args @("-q","-v","ON_ERROR_STOP=1","-X","-f",$tmp) -PsqlPath $cfg.PsqlPath 2>&1)
         $psqlText = (Join-PsqlOutput $psqlOut)
@@ -3053,6 +3065,7 @@ COMMIT;
 "@
         [System.IO.File]::WriteAllText($tmp, $content, $script:Utf8NoBom)
         Log-Debug "PSQL file-tx: $File (wrapper: $tmp)"
+        Log-Debug "SQL sent:`n$content"
 
         $argList = [System.Collections.Generic.List[string]]::new()
         $argList.AddRange([string[]]@("-q","-v","ON_ERROR_STOP=1","-X"))
@@ -3334,6 +3347,7 @@ function Invoke-RoundTripTest($cfg, [string]$StopAtId, [bool]$JsonOut, [string[]
         $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("dmcr_rt_" + [Guid]::NewGuid().ToString("N") + ".sql")
         try {
             [System.IO.File]::WriteAllText($tmp, $sb.ToString(), $script:Utf8NoBom)
+            if ($script:DmcrDebug) { $rtSql = $sb.ToString(); $rtAt = $rtSql.IndexOf('-- ====='); Log-Debug "SQL sent (one transaction, rolled back at the end):`n$(if ($rtAt -ge 0) { $rtSql.Substring($rtAt) } else { $rtSql })" }
             $out = @(Invoke-DmcrPsql -Conn $cfg.Conn -Args ([string[]]@("-q", "-v", "ON_ERROR_STOP=1", "-X", "-f", $tmp)) -PsqlPath $cfg.PsqlPath 2>&1)
             $rc = $LASTEXITCODE
             $outText = ($out | ForEach-Object { "$_" }) -join "`n"
@@ -4389,7 +4403,10 @@ function Get-ChangeInfo($cfg, $Folder) {
         RequestedBy = $reqBy; CreatedBy = $createdBy; CreatedAt = $createdAt
         Ticket = $ticket; Requires = @(if ($meta -and $meta.requires) { @($meta.requires) })
         Dropped = $false; DropReason = ''; Danger = ($id -match '(?i)(^|_)danger_'); Elsewhere = $false
+        HotfixEnv = ''; HotfixReason = ''
     }
+    # "hotfix": { "env": "prod", "reason": "..." }: made from what that environment runs, it may go there first
+    if ($meta -and $meta.hotfix -and $meta.hotfix.env) { $info.HotfixEnv = "$($meta.hotfix.env)".Trim(); $info.HotfixReason = ("$($meta.hotfix.reason)" -replace '\s+', ' ').Trim() }
     $v = $meta.status
     if ($null -ne $v -and "$v".Trim().ToLowerInvariant() -eq 'dropped') {
         $info.Dropped = $true
@@ -5224,7 +5241,7 @@ function Invoke-ConflictCheck($cfg, [string[]]$Ids, [string]$Mode, [bool]$JsonOu
         $psi.FileName = $node
         # a long list goes on stdin (--ids -): a Windows command line holds at most 32767 characters
         $viaStdin = $idList.Length -gt 8000
-        $psi.Arguments = "$(Format-ProcessArg $helper) --changes $(Format-ProcessArg $cfg.ChangesDir) --ids $(if ($viaStdin) { '-' } else { Format-ProcessArg $idList })"
+        $psi.Arguments = "$(Format-ProcessArg $helper) --changes $(Format-ProcessArg $cfg.ChangesDir) --env $(Format-ProcessArg $cfg.EnvName) --ids $(if ($viaStdin) { '-' } else { Format-ProcessArg $idList })"
         $psi.RedirectStandardInput = $viaStdin
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
@@ -5318,6 +5335,8 @@ function Assert-DeployPlan($cfg, $Folders, $StopAtId, $ConfigPath, $Infos, $Scop
     $plan = @()
     $lastApplied = -1
     for ($i = 0; $i -lt $Folders.Count; $i++) {
+        # a hotfix that went straight here jumped the queue on purpose: the changes before it still follow
+        if ($Infos[$Folders[$i].Name].HotfixEnv -ieq $cfg.EnvName) { continue }
         if ($applied.ContainsKey($Folders[$i].Name) -and (Test-InScope $Infos[$Folders[$i].Name] $Scope -IncludeDropped)) { $lastApplied = $i }
     }
     $problems = @()
@@ -5358,9 +5377,15 @@ function Assert-DeployPlan($cfg, $Folders, $StopAtId, $ConfigPath, $Infos, $Scop
         } catch {
             throw "BLOCKED by promotion gate: cannot read the DMCR registry of '$promoteFrom': $($_.Exception.Message)"
         }
+        $hotfixes = @()
         $srcRows = @{}
         foreach ($r in ("$srcCsv" -split ',')) { if ($r) { $p = $r.Split(':'); $srcRows[$p[0]] = $p } }
         foreach ($f in $plan) {
+            if ($script:HotfixRun -and -not $srcRows.ContainsKey($f.Name) -and $Infos[$f.Name].HotfixEnv -ieq $cfg.EnvName) {
+                Log-Warn "HOTFIX: $($f.Name) goes to $($cfg.EnvName) before $promoteFrom$(if ($Infos[$f.Name].HotfixReason) { " ($($Infos[$f.Name].HotfixReason))" }). Deploy it to $promoteFrom next."
+                $hotfixes += $f.Name
+                continue
+            }
             if (-not $srcRows.ContainsKey($f.Name)) { $problems += "$($f.Name) is not applied in $promoteFrom"; continue }
             $row = $srcRows[$f.Name]
             $k = 1
@@ -5384,7 +5409,7 @@ function Assert-DeployPlan($cfg, $Folders, $StopAtId, $ConfigPath, $Infos, $Scop
         throw "BLOCKED by $($what):`n$list"
     }
     if ($promoteFrom -and $plan.Count -gt 0) {
-        Log-Info "Promotion gate OK — $($plan.Count) change(s) applied in '$promoteFrom' with identical files"
+        if ($plan.Count -gt $hotfixes.Count) { Log-Info "Promotion gate OK — $($plan.Count - $hotfixes.Count) change(s) applied in '$promoteFrom' with identical files" }
     }
 }
 

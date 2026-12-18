@@ -115,3 +115,11 @@
 .mcp2-full .bs-mcp-form { margin: 16px 18px 28px; }
 
 .dc-archive-next { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-secondary, var(--dm-c-94a3b8)); }
+.dc-git-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--text-muted, var(--dm-c-94a3b8)); }
+.dc-git-note > svg { flex: none; }
+.dc-git-note > span { min-width: 0; overflow-wrap: anywhere; }
+.dc-git-note--ok { color: var(--dm-c-4ade80); }
+.dc-git-note--bad { color: var(--dm-c-fbbf24); }
+[data-theme='light'] .dc-git-note--ok { color: var(--dm-c-16a34a, #16a34a); }
+[data-theme='light'] .dc-git-note--bad { color: #b45309; }
+.dc-git-link { color: var(--dm-c-818cf8); font-weight: 600; }

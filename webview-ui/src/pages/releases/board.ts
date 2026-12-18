@@ -8,7 +8,7 @@ export type Release = { id: string; name?: string; date?: string; status?: strin
 export type Project = { id: string; name?: string; type?: string; release?: string; status?: string; dropped_reason?: string; owner?: string; environments?: string[] };
 export type AutoArchive = { enabled: boolean; days: number; test_only: boolean };
 export type Catalog = { releases: Release[]; projects: Project[]; settings?: { auto_archive?: AutoArchive } };
-export type BoardChange = { id: string; project: string; status: 'active' | 'dropped'; danger: boolean; environments?: string[]; requires?: string[] };
+export type BoardChange = { id: string; project: string; status: 'active' | 'dropped'; danger: boolean; environments?: string[]; requires?: string[]; /** a hotfix for this environment: it may go there first */ hotfix?: { env: string; reason?: string } };
 
 export const AUTO_ARCHIVE_DEFAULT: AutoArchive = { enabled: true, days: 30, test_only: true };
 
@@ -88,12 +88,26 @@ export class Board {
     return [p.environments, this.releaseOf(p)?.environments].every(l => !l?.length || l.some(e => lc(e) === lc(env)));
   }
 
+  isHotfixFor(c: BoardChange | undefined, env: string): boolean { return !!c?.hotfix && lc(c.hotfix.env) === lc(env); }
+  /** Goes to `env` now although the environment before it does not have it */
+  jumps(id: string, env: string): boolean { const from = this.promoteFrom[env]; return !!from && this.isHotfixFor(this.change.get(id), env) && !this.applied[from]?.has(id); }
+  /** Hotfixes on their environment that the ones before it do not have yet */
+  hotfixesToSync(): { change: BoardChange; on: string; missing: string[] }[] {
+    if (!this.loaded) return [];
+    return this.changes.filter(c => c.hotfix && !this.notGoing(c)).flatMap(c => {
+      const at = this.order.findIndex(e => this.isHotfixFor(c, e));
+      if (at < 0 || !this.applied[this.order[at]]?.has(c.id)) return [];
+      const missing = this.order.slice(0, at).filter(e => this.goesTo(c, e) && !this.applied[e]?.has(c.id));
+      return missing.length ? [{ change: c, on: this.order[at], missing }] : [];
+    });
+  }
+
   state(c: BoardChange, env: string): CellState {
     if (this.applied[env]?.has(c.id)) return 'on';
     if (this.notGoing(c)) return 'off';
     if (!this.goesTo(c, env)) return 'never';
     const from = this.promoteFrom[env];
-    if (from && !this.applied[from]?.has(c.id)) return 'waiting';
+    if (from && !this.applied[from]?.has(c.id) && !this.isHotfixFor(c, env)) return 'waiting';
     return c.danger ? 'manual' : 'ready';
   }
 
@@ -119,6 +133,17 @@ export class Board {
   finished(changes: BoardChange[]): boolean {
     return this.loaded && changes.some(c => !this.notGoing(c) && this.order.some(e => this.goesTo(c, e))) && !this.unfinished(changes);
   }
+  /** Why these cannot be deleted: something of them is deployed; '' = they can be */
+  noDelete(changes: BoardChange[]): string {
+    if (!changes.length) return '';
+    if (!this.loaded) return 'Known once every environment is read';
+    const on = this.order.filter(e => changes.some(c => this.applied[e]?.has(c.id)));
+    return on.length ? `Deployed on ${on.join(' and ')}: roll it back first` : '';
+  }
+  /** Why these cannot be changed any more: all of it is live everywhere it goes; '' = they can be */
+  noEdit(changes: BoardChange[]): string { return this.finished(changes) ? 'All of it is deployed, so it cannot be changed' : ''; }
+  /** A release whose day has come, with everything in it everywhere: before that day more can still go in */
+  releaseFinished(r: Release, today: string): boolean { return dayOf(r) <= today && this.finished(this.changesIn(r.id)); }
   /** The last environment (its place in `order`) one of these is applied on; -1 = none */
   furthest(changes: { id: string }[]): number {
     for (let i = this.order.length - 1; i >= 0; i--) if (changes.some(c => this.applied[this.order[i]]?.has(c.id))) return i;
@@ -143,11 +168,11 @@ export class Board {
 
   /** Releases to archive by themselves today: finished, and their date `days` ago or more. Taken out of the archive by hand: never. */
   dueForArchive(today: string, rule: AutoArchive = this.catalog.settings?.auto_archive ?? AUTO_ARCHIVE_DEFAULT): Release[] {
-    return this.loaded ? archiveList(this.waitingForArchive(), rule).filter(x => x.on <= today).map(x => x.release) : [];
+    return this.loaded ? archiveList(this.waitingForArchive(today), rule).filter(x => x.on <= today).map(x => x.release) : [];
   }
   /** Finished, active and not kept by hand: what the archive rule is about */
-  waitingForArchive(): Finished[] {
-    return this.catalog.releases.filter(r => !r.archived && !r.keep_active && this.finished(this.changesIn(r.id)))
+  waitingForArchive(today: string): Finished[] {
+    return this.catalog.releases.filter(r => !r.archived && !r.keep_active && this.releaseFinished(r, today))
       .map(release => ({ release, short: !!this.prod && !!release.environments?.length && !release.environments.some(e => lc(e) === lc(this.prod)) }));
   }
 }
@@ -214,4 +239,4 @@ export function dayTitle(day: string, today: string): string {
 }
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** Today on this computer, as YYYY-MM-DD */
-export const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+export const localDay = (d = new Date()) => { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };

@@ -299,6 +299,22 @@ function plainTouchesOf(sql: string, defaultSchema: string): Touch[] {
   return out;
 }
 
+const SAME_TYPE: Record<string, string> = {
+  int: 'integer', int4: 'integer', int2: 'smallint', int8: 'bigint', bool: 'boolean', float8: 'double precision', float4: 'real', decimal: 'numeric', varchar: 'character varying',
+  timestamptz: 'timestamp with time zone', timestamp: 'timestamp without time zone', timetz: 'time with time zone', time: 'time without time zone', bpchar: 'character', char: 'character',
+};
+const canonical = new Map<string, string>();
+/** Two spellings of one function, f(int) and f(integer) as PostgreSQL writes it back, give the same key. */
+export function canonicalKey(key: string): string {
+  let out = canonical.get(key);
+  if (out === undefined) {
+    const m = /^(function:[^(]*)\(([\s\S]*)\)$/.exec(key);
+    out = m ? `${m[1]}(${splitTop(m[2]).map(t => { const a = t.trim().replace(/\(\s*\d+(\s*,\s*\d+)?\s*\)/, ''); const arr = /(\[\])*$/.exec(a)![0]; const b = a.slice(0, a.length - arr.length).trim(); return (SAME_TYPE[b] ?? b) + arr; }).join(',')})` : key;
+    canonical.set(key, out);
+  }
+  return out;
+}
+
 /** Parameter types of a function signature: (p_zap_id bigint, b text DEFAULT '') -> bigint,text */
 export function argTypes(params: string): string {
   if (!params.trim()) return '';

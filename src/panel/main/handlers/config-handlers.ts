@@ -4,6 +4,7 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs";
+import * as os from "os";
 import { execFile } from "child_process";
 import { loadDangerRules, saveDangerRules, resetDangerRules, getDangerRulesDir } from '../../../storage/danger-rules';
 import { getUserCfgPath } from '../../../storage/runner-paths';
@@ -202,15 +203,17 @@ export async function handleConfigMessage(ctx: HandlerContext, msg: Message): Pr
           envs:             JSON.stringify(envList.map(e => ({ name: e.name, connUrl: e.connUrl, schema: e.schema, appRole: e.appRole }))),
           compareConnUrl:   compareConnUrl  ?? '',
           runHistoryLimit:  runHistoryLimit ?? 50,
-          gitRemoteUrl:     gitRemoteUrl    ?? '',
+          gitRemoteUrl:     (gitRemoteUrl ?? '').replace(/^(https?:\/\/)[^/@]*@/i, '$1'),
           gitAutoCommit:    gitAutoCommit   ?? false,
           gitBranch:        gitBranch       ?? '',
         });
 
         if (gitRemoteUrl) {
           try {
-            const { setRemoteUrl } = await import('../../../services/git/git-service.js');
-            await setRemoteUrl(gitRemoteUrl);
+            const { setRemoteUrl, getRemoteUrl } = await import('../../../services/git/git-service.js');
+            const { publicUrl, urlKind } = await import('../../../services/git/remote-access.js');
+            // shown without a sign-in written in it: saving that same address must not take the sign-in away
+            if (urlKind(gitRemoteUrl) !== 'bad' && publicUrl(await getRemoteUrl()) !== gitRemoteUrl.trim()) await setRemoteUrl(gitRemoteUrl.trim());
           } catch { /* git not available or not a repo */ }
         }
         // the promote from production may have started on: the page shows what was saved
@@ -310,17 +313,26 @@ export async function handleConfigMessage(ctx: HandlerContext, msg: Message): Pr
       return true;
     }
 
-    case "fetchGitBranches": {
-      const url = (msg.payload as { url?: string })?.url || '';
-      let branches: string[] = [];
+    // the remote and branches of the repository the change folders are in, for Settings › DMCR Config › Git
+    case "getGitSettings": {
+      const { readGitSettings } = await import('../../../services/git/remote-access.js');
+      webview.postMessage({ type: 'gitSettings', payload: await readGitSettings() });
+      return true;
+    }
+    // Connect: signs in when git has to, then lists the branches. The repository keeps its remote until Save.
+    case "checkGitRemote": {
+      const url = String((msg.payload as { url?: string })?.url ?? '');
+      const { checkRemote, readGitSettings, publicUrl } = await import('../../../services/git/remote-access.js');
+      const { getRemoteUrl } = await import('../../../services/git/git-service.js');
       try {
-        const { listRemoteBranches, setRemoteUrl, isGitAvailable, isGitRepo } = await import('../../../services/git/git-service.js');
-        if (await isGitAvailable() && await isGitRepo()) {
-          if (url) { await setRemoteUrl(url); }
-          branches = await listRemoteBranches();
-        }
-      } catch { /* git not available */ }
-      webview.postMessage({ type: 'gitBranches', payload: { branches } });
+        const here = await readGitSettings();
+        // as shown it may have lost the sign-in written in it: ask with the address the repository really has
+        const real = here.repo ? await getRemoteUrl() : '';
+        const r = await checkRemote(real && publicUrl(real) === url.trim() ? real : url, here.root ?? os.homedir());
+        webview.postMessage({ type: 'gitRemoteChecked', payload: r });
+      } catch (e) {
+        webview.postMessage({ type: 'gitRemoteChecked', payload: { ok: false, url, kind: 'bad', problem: 'other', message: e instanceof Error ? e.message : String(e) } });
+      }
       return true;
     }
 

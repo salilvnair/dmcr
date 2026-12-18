@@ -15,7 +15,7 @@
  */
 import { createHash } from 'crypto';
 import { diff3Merge, withMarkers, type MergeResult } from './diff3';
-import { touchesOf, overlapRows, describeSelector, type Touch } from './sql-touches';
+import { touchesOf, canonicalKey, overlapRows, describeSelector, type Touch } from './sql-touches';
 
 export interface ChangeInput {
   id: string;
@@ -30,6 +30,17 @@ export interface ChangeInput {
   merges?: { key: string; changes: string[] }[];
   /** the DBA who wrote it (meta.json created_by) */
   author?: string;
+  hotfix?: Hotfix;
+}
+
+/** meta.json "hotfix": a change made from what one environment (production) runs, so it may go there first */
+export interface Hotfix {
+  env: string;
+  reason?: string;
+  /** the changes that were not on that environment when it was made: none of them has the fix */
+  over: string[];
+  /** the definition it replaced there: what a merge with one of them starts from */
+  base?: string;
 }
 
 export interface Resolution { id: string; resolution: 'keep-order' | 'merge'; changeId?: string; note?: string; by?: string; at?: string }
@@ -62,6 +73,8 @@ export interface Conflict {
   rowsText?: string;
   oursExpr?: string; theirsExpr?: string; alias?: { ours: string; theirs: string }; where?: { ours: string; theirs: string };
   resolved?: Resolution;
+  /** ours is a hotfix for this environment, made while theirs was not there yet */
+  hotfix?: { env: string };
 }
 
 export interface AutoMerge { object: string; changes: [string, string]; projects: [string, string]; why: string }
@@ -124,36 +137,43 @@ export function analyzeConflicts(changes: ChangeInput[], resolutions: Resolution
       let [x, y] = [live[i], live[j]];
       const sameProject = (x.project || x.id) === (y.project || y.id);
       // same project: one branch, unless two DBAs each wrote one
-      if (sameProject && !(x.author && y.author && x.author !== y.author)) continue;
       if (anc.get(y.id)?.has(x.id) || anc.get(x.id)?.has(y.id)) continue; // built on the other
+      // a hotfix and a change that was not on that environment when it was made: neither has the other's lines,
+      // whatever their projects, releases and numbers say
+      const fix = y.hotfix?.over.includes(x.id) ? y : x.hotfix?.over.includes(y.id) ? x : undefined;
+      // what was there when the hotfix was made is what it was written on
+      if (!fix && y.hotfix) continue;
+      if (!fix && sameProject && !(x.author && y.author && x.author !== y.author)) continue;
       // Concurrent only when neither comes first everywhere: same release, or the folder order and the
       // release order disagree. A change numbered and released before the other is its history, like
       // main before a branch (a change with no release deploys in folder order: history too).
       const rx = x.releaseDate || ''; const ry = y.releaseDate || '';
-      if (!rx || !ry) continue;
-      if (rx !== ry && (rx < ry) === (num(x.id) < num(y.id))) continue;
-      if (order(x, y) > 0) [x, y] = [y, x];
+      if (!fix && (!rx || !ry)) continue;
+      if (!fix && rx !== ry && (rx < ry) === (num(x.id) < num(y.id))) continue;
+      if (fix ? fix !== x : order(x, y) > 0) [x, y] = [y, x];
       // in words: the project, or the DBA when both changes are one project's
       const who = (c: ChangeInput) => (sameProject ? c.author || c.project : c.project);
       const tx = touches.get(x.id)!; const ty = touches.get(y.id)!;
       const push = (c: Omit<Conflict, 'id' | 'resolved'>) => {
         const id = cid(c.key, x.id, y.id);
         if (conflicts.some(k => k.id === id)) return;
-        conflicts.push({ ...c, id, resolved: resolvedBy.get(id) });
+        conflicts.push({ ...c, id, resolved: resolvedBy.get(id), ...(fix ? { hotfix: { env: fix.hotfix!.env } } : {}) });
       };
 
       // ── definitions: three-way merge ──
-      const lastDef = (ts: Touch[], key: string) => [...ts].reverse().find(t => t.kind === 'definition' && t.key === key) as Extract<Touch, { kind: 'definition' }> | undefined;
+      const lastDef = (ts: Touch[], key: string) => [...ts].reverse().find(t => t.kind === 'definition' && canonicalKey(t.key) === canonicalKey(key)) as Extract<Touch, { kind: 'definition' }> | undefined;
       const defKeys = new Set(tx.filter(t => t.kind === 'definition').map(t => t.key));
       // a project's own later change that redefines the object replaces this one (like a later commit on the branch);
       // a merge change does not: it resolves the pair, which stays listed as resolved
       // (a later change by another DBA replaces it only when it was built on it)
-      const superseded = (c: ChangeInput, key: string) => live.some(o => o !== c && !o.merges?.length && (o.project || o.id) === (c.project || c.id) && num(o.id) > num(c.id)
+      const superseded = (c: ChangeInput, key: string) => live.some(o => o !== c && o !== fix && !o.merges?.length && (o.project || o.id) === (c.project || c.id) && num(o.id) > num(c.id)
         && (!o.author || !c.author || o.author === c.author || anc.get(o.id)?.has(c.id)) && lastDef(touches.get(o.id)!, key));
       for (const key of defKeys) {
         const a = lastDef(tx, key); const b = lastDef(ty, key);
         if (!a || !b) continue;
         if (superseded(x, key) || superseded(y, key)) continue;
+        // a later change that was not there either, built on this one: the hotfix meets that one instead
+        if (fix && live.some(o => o !== y && fix.hotfix!.over.includes(o.id) && anc.get(o.id)?.has(y.id) && lastDef(touches.get(o.id)!, key))) continue;
         if (a.op === 'drop' && b.op === 'drop') continue;
         if (a.op !== b.op) {
           const dropper = a.op === 'drop' ? x : y;
@@ -170,6 +190,8 @@ export function analyzeConflicts(changes: ChangeInput[], resolutions: Resolution
           const d = lastDef(touches.get(c.id)!, key);
           if (d) base = d.op === 'drop' ? null : { changeId: c.id, text: d.text };
         }
+        const was = fix?.hotfix?.base ? lastDef(touchesOf(fix.hotfix.base, defaultSchema), key) : undefined;
+        if (was) base = { changeId: `${fix!.hotfix!.env} before the hotfix`, text: was.text };
         const merge = diff3Merge(a.text, base?.text ?? null, b.text);
         const both = base ? 'both modified' : 'both added';
         push({ key, kind: 'definition', object: a.object, label: both, status: merge.conflicts ? 'conflict' : 'auto',

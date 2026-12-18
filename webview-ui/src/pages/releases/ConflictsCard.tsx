@@ -37,6 +37,7 @@ export function ConflictsCard({ visible, dbaName, onChanged, onReport }: { visib
     return () => window.removeEventListener('message', h);
   }, []);
   useEffect(() => { if (visible) load(); }, [visible, load]);
+  useEffect(() => { const h = (e: Event) => setOpenId(String((e as CustomEvent).detail ?? '')); window.addEventListener('dmcr:open-conflict', h); return () => window.removeEventListener('dmcr:open-conflict', h); }, []);
 
   // no report yet, or none could be built (no changes folder or workspace config yet: { error } and no list)
   if (!report || !Array.isArray(report.conflicts)) return null;

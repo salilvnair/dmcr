@@ -305,28 +305,6 @@ export async function resolveTargetBranch(): Promise<string> {
   return getCurrentBranch();
 }
 
-/**
- * List branches available on the remote. Requires the remote URL to be set.
- * Returns branch names without the refs/heads/ prefix.
- */
-export async function listRemoteBranches(remote = 'origin'): Promise<string[]> {
-  const cwd = getCwd();
-  try {
-    const out = await git(['ls-remote', '--heads', remote], cwd);
-    if (!out) return [];
-    // Each line: <sha>\trefs/heads/<branch>
-    return out.split('\n')
-      .filter(Boolean)
-      .map(line => {
-        const match = line.match(/refs\/heads\/(.+)$/);
-        return match ? match[1] : '';
-      })
-      .filter(Boolean)
-      .sort();
-  } catch {
-    return [];
-  }
-}
 
 /**
  * A file DMCR itself edits for the whole team (meta.json from the Releases tab, conflicts.json, .github workflows):

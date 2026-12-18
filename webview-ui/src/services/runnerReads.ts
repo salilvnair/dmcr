@@ -13,7 +13,7 @@ const cache = new Map<string, Entry<unknown>>();
 /** status / release list / approvals / history: answers that only change when something is run */
 export function isRunnerRead(args: string[]): boolean {
   const [cmd, sub] = args;
-  return cmd === 'status' || cmd === 'approvals' || cmd === 'history' || (cmd === 'release' && (sub === 'list' || sub === undefined || sub.startsWith('--')));
+  return cmd === 'status' || cmd === 'approvals' || cmd === 'history' || cmd === 'events' || (cmd === 'release' && (sub === 'list' || sub === undefined || sub.startsWith('--')));
 }
 
 /** Runs `run` once per identical read within TTL_MS; any other command clears the cache, before it runs and once it is done. */

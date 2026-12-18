@@ -328,8 +328,8 @@ export function MergeEditor({ conflict: c, dbaName, onClose, onDone }: { conflic
         </span>
       ) : (
         <span className="mg-foot-left">
-          <ButtonView variant="ghost" iconLeft={<BranchIcon size={13} />} label="Keep the deploy order instead"
-            title={`No merge change: ${c.theirs.project} deploys later and its version stays. The decision is recorded in conflicts.json.`} onClick={() => setKeepOrder({ note: '' })} />
+          {!(c.hotfix && (c.kind === 'definition' || c.kind === 'data')) && <ButtonView variant="ghost" iconLeft={<BranchIcon size={13} />} label="Keep the deploy order instead"
+            title={`No merge change: ${c.theirs.project} deploys later and its version stays. The decision is recorded in conflicts.json.`} onClick={() => setKeepOrder({ note: '' })} />}
           {mergeable && (
             <span className="mg-project">
               <span>Merge change goes to</span>

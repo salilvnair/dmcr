@@ -51,3 +51,17 @@ test('deploy gate: keep order (conflicts.json) resolves it', () => {
   fs.writeFileSync(path.join(dir, 'conflicts.json'), JSON.stringify({ resolutions: [{ id, resolution: 'keep-order' }] }));
   assert.equal(unresolvedConflicts(dir, () => true).length, 0);
 });
+
+test('a hotfix goes to its own environment unmerged; the change it meets goes there only with the merge', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dmcr-gate-hf-'));
+  const put = (id: string, ret: string, meta: object) => { fs.mkdirSync(path.join(dir, id)); fs.writeFileSync(path.join(dir, id, 'deploy.sql'), `CREATE OR REPLACE FUNCTION f(a int) RETURNS int LANGUAGE sql AS $$ SELECT ${ret} $$;`); fs.writeFileSync(path.join(dir, id, 'meta.json'), JSON.stringify(meta)); };
+  put('001_x_f', 'a * 2', { project: 'X' }); put('002_h_f', 'a + 1', { project: 'H', hotfix: { env: 'prod', over: ['001_x_f'] } });
+  const only = (...ids: string[]) => (s: { changeId: string }) => ids.includes(s.changeId);
+  assert.equal(unresolvedConflicts(dir, only('002_h_f'), 'prod').length, 0);
+  assert.equal(unresolvedConflicts(dir, only('002_h_f'), 'test').length, 1);
+  assert.equal(unresolvedConflicts(dir, only('001_x_f'), 'prod').length, 1);
+  put('003_x_merge', 'a * 2 + 1', { project: 'X', requires: ['002_h_f', '001_x_f'], merges: [{ key: 'function:f(int)', changes: ['002_h_f', '001_x_f'] }] });
+  assert.equal(unresolvedConflicts(dir, only('002_h_f', '003_x_merge'), 'test').length, 0);
+  assert.match(unresolvedConflicts(dir, only('001_x_f'), 'prod')[0].label, /together with its merge 003_x_merge/);
+  assert.equal(unresolvedConflicts(dir, only('001_x_f', '003_x_merge'), 'prod').length, 0);
+});

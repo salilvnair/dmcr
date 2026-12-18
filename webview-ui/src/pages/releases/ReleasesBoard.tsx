@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import {
   ButtonView, IconButtonView, ChipView, CheckboxView, ContextMenuView, PopoverView, SegmentedControlView, SkeletonView, TextInputView, LoaderView,
   ArchiveIcon, InfoCircleIcon, BlockedIcon, CalendarIcon, CheckCircleIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CollapseAllIcon, ColumnsIcon,
   DatabaseTableIcon, ExpandAllIcon, EyeIcon, LayersIcon, LockIcon, MergeIcon, MoreHorizontalIcon, PackageDependencyIcon, PlusIcon, RocketLaunchIcon, SearchIcon,
-  ShieldAlertIcon, TestTubeIcon, TrashIcon, UndoIcon, UserCheckIcon, WarningTriangleIcon,
+  HistoryClockIcon, ShieldAlertIcon, TestTubeIcon, TrashIcon, UndoIcon, UserCheckIcon, WarningTriangleIcon,
 } from '@salilvnair/dui';
 import { LockLintChip, type LintFinding } from '../../components/LockLint';
 import { usePager } from '../../components/BigList';
@@ -11,7 +11,7 @@ import { ChangeIdLabel } from '../runner/views/ChangeIdLabel';
 import { AUTO_ARCHIVE_DEFAULT, archiveDay, dayTitle, groupReleases, limitLabel, plural, type Board, type BoardChange, type Group, type Project, type Release } from './board';
 import './ReleasesBoard.css';
 
-export type BoardRow = BoardChange & { kind: string; inferredKind: string; requested_by: string; created_by: string; dropped_reason: string; metaError?: string; lint?: LintFinding[] };
+export type BoardRow = BoardChange & { kind: string; inferredKind: string; requested_by: string; created_by: string; dropped_reason: string; metaError?: string; /** a merge change: the two it puts together */ merges?: string[]; lint?: LintFinding[] };
 export type EnvApprovals = { required: boolean; byId: Record<string, { state: string }> } | null;
 export type DeployAsk = {
   title: string; env: string; ids: string[];
@@ -34,6 +34,7 @@ export interface BoardActions {
   editChange: (id: string) => void;
   archive: (ids: string[], on: boolean) => void;
   deleteReleases: (ids: string[]) => void;
+  deleteProject: (id: string) => void;
   moveProjects: (ids: string[], release: string) => void;
   /** undefined = every environment */
   setLimit: (kind: 'release' | 'project' | 'change', id: string, envs: string[] | undefined) => void;
@@ -44,7 +45,7 @@ export interface BoardActions {
   openSettings: () => void;
 }
 
-type View = 'releases' | 'projects' | 'changes' | 'test' | 'conflicts';
+type View = 'releases' | 'projects' | 'changes' | 'test' | 'conflicts' | 'runs';
 type MenuItem = { id: string; label: string; description?: string; icon?: ReactNode; iconColor?: string; danger?: boolean; disabled?: boolean; separator?: boolean; onClick?: () => void };
 const PAGE = 15;
 const HIDDEN_KEY = 'dmcr.releases.hiddenEnvs';
@@ -53,13 +54,13 @@ const stop = (e: MouseEvent) => e.stopPropagation();
 const flip = <T,>(set: Set<T>, v: T, on = !set.has(v)) => { const n = new Set(set); if (on) n.add(v); else n.delete(v); return n; };
 const ACC = 'var(--dm-c-818cf8)', RED = 'var(--dm-c-f87171)', SKY = 'var(--dm-c-38bdf8)';
 
-export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, today, lockedWhy, savingKey, conflictProjects, conflictCount, conflicts, act, empty }: {
+export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, today, lockedWhy, savingKey, conflictProjects, conflictCount, conflicts, runs, act, empty }: {
   board: Board; rows: Map<string, BoardRow>; testEnv: string;
   /** environments that could not be read, and why */
   errors: Record<string, string>; approvals: Record<string, EnvApprovals>; today: string;
   /** set: nothing can be changed or deployed yet (no DBA name) */
   lockedWhy?: string; savingKey?: string;
-  conflictProjects: Set<string>; conflictCount: number; conflicts: ReactNode; act: BoardActions;
+  conflictProjects: Set<string>; conflictCount: number; conflicts: ReactNode; runs: ReactNode; act: BoardActions;
   /** shown in place of the list while there are no releases */
   empty: ReactNode;
 }) {
@@ -73,10 +74,14 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
   const [openProjects, setOpenProjects] = useState<Set<string>>(new Set());
   const [pickR, setPickR] = useState<Set<string>>(new Set());
   const [pickC, setPickC] = useState<Set<string>>(new Set());
+  // where the bar of ticked rows was dragged to; null = under the table
+  const [hudAt, setHudAt] = useState<HudAt>(null);
   const [hidden, setHidden] = useState<string[]>(readHidden);
   const [menu, setMenu] = useState<{ el: HTMLElement; items: MenuItem[] } | null>(null);
   const [envMenu, setEnvMenu] = useState<HTMLElement | null>(null);
   const [picker, setPicker] = useState<{ el: HTMLElement; title?: string; loose?: boolean; archived?: boolean; pick: (id: string) => void } | null>(null);
+  // a hotfix that has to be merged: its Merge button opens the Conflicts tab
+  useEffect(() => { const h = () => { setView('conflicts'); setCur(null); }; window.addEventListener('dmcr:open-conflict', h); return () => window.removeEventListener('dmcr:open-conflict', h); }, []);
   const q = query.trim().toLowerCase();
 
   const order = b.order, last = order[order.length - 1] ?? '';
@@ -88,6 +93,7 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
   useEffect(() => { setPickR(new Set()); }, [view, filter]);
   // what was picked and is gone (deleted, moved out) is not picked any more
   const pickedR = useMemo(() => [...pickR].filter(id => b.release.has(id)), [pickR, b]);
+  const canDelete = pickedR.filter(id => !b.noDelete(b.changesIn(id)));
   const pickedC = useMemo(() => [...pickC].filter(id => b.change.has(id)), [pickC, b]);
 
   const title = (r: Release) => r.name || dayTitle(r.date || r.id, today);
@@ -98,6 +104,7 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
   const activeProjects = useMemo(() => b.catalog.projects.filter(p => !b.releaseOf(p)?.archived), [b]);
   const activeChanges = useMemo(() => [...activeProjects.flatMap(p => b.changesOf(p.id)), ...b.changesOf('')], [b, activeProjects]);
   const noProject = b.changesOf('');
+  const lag = useMemo(() => new Map(b.hotfixesToSync().map(x => [x.change.id, x.missing])), [b]);
   // marked test only themselves: what is in a test only release (or project) is listed with it, not again
   const testProjects = activeProjects.filter(p => p.status !== 'dropped' && isTest(p) && !isTest(b.releaseOf(p)));
   const testChanges = activeChanges.filter(c => { const p = b.project.get(c.project); return !b.notGoing(c) && isTest(c) && !isTest(p) && !isTest(b.releaseOf(p)); });
@@ -148,9 +155,10 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
   /** The everyday actions, as icons on the row; the rest is under the three dots */
   type Quick = { icon: ReactNode; title: string; onClick: () => void; off?: string | false; color?: string };
   const releaseQuick = (r: Release): Quick[] => [
-    { icon: <EditIcon size={13} />, title: 'Edit', onClick: () => act.editRelease(r) },
+    { icon: <EditIcon size={13} />, title: 'Edit release', off: b.noEdit(b.changesIn(r.id)), onClick: () => act.editRelease(r) },
     { icon: <UndoIcon size={13} />, title: 'Roll back', off: b.furthest(b.changesIn(r.id)) < 0 && 'Nothing of it is deployed', onClick: () => act.rollback('release', r.id) },
-    { icon: <ArchiveIcon size={13} />, title: r.archived ? 'Back to active' : 'Archive', color: r.archived ? ACC : b.finished(b.changesIn(r.id)) ? 'var(--dm-c-4ade80)' : undefined, onClick: () => act.archive([r.id], !r.archived) },
+    { icon: <ArchiveIcon size={13} />, title: r.archived ? 'Back to active' : 'Archive', color: r.archived ? ACC : b.releaseFinished(r, today) ? 'var(--dm-c-4ade80)' : undefined, onClick: () => act.archive([r.id], !r.archived) },
+    { icon: <TrashIcon size={13} />, title: 'Delete release', off: b.noDelete(b.changesIn(r.id)), onClick: () => act.deleteReleases([r.id]) },
   ];
   const goingQuick = (kind: 'project' | 'change', id: string, dropped: boolean, deployed: boolean): Quick => (dropped
     ? { icon: <CheckCircleIcon size={13} />, title: 'Going again', color: 'var(--dm-c-4ade80)', onClick: () => act.bringBack(kind, id) }
@@ -158,16 +166,17 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
   const projectQuick = (p: Project): Quick[] => {
     const far = b.furthest(b.changesOf(p.id));
     return [
-      { icon: <EditIcon size={13} />, title: 'Edit', onClick: () => act.editProject(p) },
+      { icon: <EditIcon size={13} />, title: 'Edit project', off: b.noEdit(b.changesOf(p.id)), onClick: () => act.editProject(p) },
       { icon: <UndoIcon size={13} />, title: 'Roll back', off: far < 0 && 'Nothing of it is deployed', onClick: () => act.rollback('project', p.id) },
       goingQuick('project', p.id, p.status === 'dropped', far === order.length - 1 && far >= 0 && !b.unfinished(b.changesOf(p.id))),
+      { icon: <TrashIcon size={13} />, title: 'Delete project', off: b.noDelete(b.changesOf(p.id)), onClick: () => act.deleteProject(p.id) },
     ];
   };
   const changeQuick = (c: BoardRow): Quick[] => {
     const p = b.project.get(c.project), far = b.furthest([c]), testAt = order.indexOf(testEnv), own = isTest(c), dropped = c.status === 'dropped';
     const inherited = !own && limitOfChange(c) === 'Test only';
     return [
-      { icon: <EditIcon size={13} />, title: 'Edit', onClick: () => act.editChange(c.id) },
+      { icon: <EditIcon size={13} />, title: 'Edit change', off: b.noEdit([c]), onClick: () => act.editChange(c.id) },
       ...(order.length > 1 ? [{ icon: <TestTubeIcon size={13} />, title: own ? `Send it to ${last} again` : inherited ? `Test only: set by its ${isTest(p) ? 'project' : 'release'}` : 'Test only', color: own || inherited ? SKY : undefined,
         off: inherited ? `Test only: set by its ${isTest(p) ? 'project' : 'release'}` : dropped ? 'Not going' : !own && far > testAt && `Already on ${order[far]}`, onClick: () => act.setLimit('change', c.id, own ? undefined : order.slice(0, testAt + 1)) }] : []),
       goingQuick('change', c.id, dropped, far >= 0),
@@ -179,7 +188,7 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
     return [
       ...(cur === r.id ? [] : [{ id: 'open', label: 'Open the release', icon: <ChevronRightIcon size={13} />, onClick: () => go(r.id) }, { id: 's0', label: '', separator: true }]),
       ...(r.archived ? [] : limitItems('release', r.id, r.environments, cs, () => true)),
-      { id: 'del', label: 'Delete release', description: 'Keeps its projects and changes', icon: <TrashIcon size={13} />, danger: true, disabled: !!lockedWhy, onClick: () => act.deleteReleases([r.id]) },
+      { id: 'del', label: 'Delete release', description: b.noDelete(cs) || 'Keeps its projects and changes', icon: <TrashIcon size={13} />, danger: !b.noDelete(cs), disabled: !!lockedWhy || !!b.noDelete(cs), onClick: () => act.deleteReleases([r.id]) },
     ];
   };
   const projectMenu = (p: Project, el: HTMLElement): MenuItem[] => {
@@ -187,8 +196,9 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
     return [
       ...(dropped ? []
         : limitItems('project', p.id, p.environments, cs, e => !rel?.environments?.length || rel.environments.some(x => x.toLowerCase() === e.toLowerCase()))),
-      { id: 'move', label: 'Move to a release', icon: <CalendarIcon size={13} />, disabled: !!lockedWhy, onClick: () => setPicker({ el, title: `Move ${p.id} to`, loose: !!rel, pick: to => act.moveProjects([p.id], to) }) },
+      { id: 'move', label: 'Move to a release', description: b.noEdit(cs) || undefined, icon: <CalendarIcon size={13} />, disabled: !!lockedWhy || !!b.noEdit(cs), onClick: () => setPicker({ el, title: `Move ${p.id} to`, loose: !!rel, pick: to => act.moveProjects([p.id], to) }) },
       { id: 'files', label: 'See its SQL', icon: <EyeIcon size={13} />, disabled: !cs.length, onClick: () => act.openFiles(cs.map(c => c.id), <span className="rl-mono">{p.id} · {plural(cs.length, 'change')}</span>) },
+      { id: 'del', label: 'Delete project', description: b.noDelete(cs) || (cs.length ? 'Keeps its changes' : undefined), icon: <TrashIcon size={13} />, danger: !b.noDelete(cs), disabled: !!lockedWhy || !!b.noDelete(cs), onClick: () => act.deleteProject(p.id) },
     ];
   };
   const changeMenu = (c: BoardRow): MenuItem[] => {
@@ -230,9 +240,9 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
     if (n.on === n.total) return <span key={env} className="rv-cell rv-ok" title={`All ${n.on} on ${env}`}><CheckIcon size={13} />{n.on}</span>;
     return <span key={env} className="rv-cell">{rocket}{hand}{sign}<em title={n.waiting ? `${n.waiting} not on ${b.promoteFrom[env]} yet` : undefined}>{frac}</em></span>;
   };
-  const dots = (label: string, quick: Quick[], items: (el: HTMLElement) => MenuItem[], saving = false) => (saving
+  const dots = (label: string, quick: Quick[], items: (el: HTMLElement) => MenuItem[], saving = false, blank = false) => (saving
     ? <span className="rv-acts"><LoaderView variant="spinner" size="sm" /></span>
-    : <span className="rv-acts" onClick={stop}>{quick.map(a => <IconButtonView key={a.title} size="md" variant="ghost" icon={a.icon} color={a.color} disabled={!!lockedWhy || !!a.off} title={lockedWhy ?? (a.off || a.title)} aria-label={`${a.title}: ${label}`} onClick={a.onClick} />)}<IconButtonView size="md" variant="ghost" icon={<MoreHorizontalIcon size={14} />} title={`More for ${label}`} aria-label={`More for ${label}`} onClick={e => openMenu(e, items(e.currentTarget as HTMLElement))} /></span>);
+    : <span className="rv-acts" onClick={stop}>{quick.map(a => <IconButtonView key={a.title} size="md" variant="ghost" icon={a.icon} color={a.color} disabled={!!lockedWhy || !!a.off} title={lockedWhy ?? (a.off || a.title)} aria-label={`${a.title}: ${label}`} onClick={a.onClick} />)}{blank && <i className="rv-noact" />}<IconButtonView size="md" variant="ghost" icon={<MoreHorizontalIcon size={14} />} title={`More for ${label}`} aria-label={`More for ${label}`} onClick={e => openMenu(e, items(e.currentTarget as HTMLElement))} /></span>);
   const limitChip = (label: string) => label && <ChipView size="xs" color={SKY} icon={label === 'Test only' ? <TestTubeIcon size={11} /> : <LockIcon size={11} />} label={label} />;
   const chev = (open: boolean, label: string, onClick?: () => void) => <button type="button" className={`rv-chev${open ? ' is-open' : ''}`} aria-expanded={open} aria-label={label} onClick={onClick ? e => { e.stopPropagation(); onClick(); } : undefined}><ChevronRightIcon size={13} /></button>;
 
@@ -243,14 +253,14 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
       <div key={c.id} className="rv-r rv-change" onClick={() => act.openFiles([c.id])} title={c.metaError ? `meta.json: ${c.metaError}` : undefined}>
         {o.tick ? <span className="rv-tick" onClick={stop}><CheckboxView size="sm" checked={pickC.has(c.id)} onChange={on => setPickC(s => flip(s, c.id, on))} /></span> : o.gap ? <i /> : null}
         <span className="rv-c1">
-          <span className="rv-l1"><ChangeIdLabel id={c.id} projectType={p?.type} />{c.metaError && <WarningTriangleIcon size={12} />}{c.status === 'dropped' && <ChipView size="xs" icon={<BlockedIcon size={11} />} label="Not going" color="var(--dm-c-94a3b8)" />}{c.environments?.length ? limitChip(limitOfChange(c)) : null}</span>
+          <span className="rv-l1"><ChangeIdLabel id={c.id} projectType={p?.type} />{c.metaError && <WarningTriangleIcon size={12} />}{c.status === 'dropped' && <ChipView size="xs" icon={<BlockedIcon size={11} />} label="Not going" color="var(--dm-c-94a3b8)" />}{c.environments?.length ? limitChip(limitOfChange(c)) : null}{!!c.merges?.length && <span title={`Puts ${c.merges.join(' and ')} together, so the one that goes last does not undo the other`}><ChipView size="xs" color="var(--dm-c-4ade80)" icon={<MergeIcon size={11} />} label={`Merges ${c.merges.map(m => m.split('_')[0]).join(' + ')}`} /></span>}{lag.has(c.id) && <ChipView size="xs" color={RED} icon={<ShieldAlertIcon size={11} />} label={`On ${c.hotfix!.env}, not on ${lag.get(c.id)!.join(', ')}`} />}</span>
           <span className="rv-sub">
             {o.flat && (p ? <><button type="button" className="rv-lnk rl-mono" onClick={e => { e.stopPropagation(); if (b.releaseOf(p)) go(p.release!, p.id); }}>{p.id}</button> · </> : <><span className="rl-warn">no project</span> · </>)}
             {[c.kind || c.inferredKind, c.requested_by || c.created_by].filter(Boolean).join(' · ')} <LockLintChip findings={c.lint} />{c.status === 'dropped' && c.dropped_reason ? ` · ${c.dropped_reason}` : ''}
           </span>
         </span>
         {envs.map(e => envCell(e, [c], c.id, undefined, true))}
-        {dots(c.id, changeQuick(c), () => changeMenu(c), savingKey === `change:${c.id}`)}
+        {dots(c.id, changeQuick(c), () => changeMenu(c), savingKey === `change:${c.id}`, !o.flat)}
       </div>
     );
   };
@@ -289,7 +299,8 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
           {dots(title(r), releaseQuick(r), () => releaseMenu(r), savingKey === `release:${r.id}`)}
         </div>
         {open && <div className="rv-rkids">{sorted(ps).slice(0, 10).map(p => projectRow(p, { gap: true }))}{!ps.length && <div className="rv-empty">No projects in it yet.</div>}
-          <ButtonView size="md" variant="ghost" label={ps.length > 10 ? `Open the release to see all ${ps.length} projects` : 'Open the release'} iconRight={<ChevronRightIcon size={12} />} onClick={() => go(r.id)} /></div>}
+          <div className="rv-rfoot"><ButtonView size="md" variant="secondary" color={ACC} className="rv-addp" iconLeft={<PlusIcon size={13} />} label="Add project" aria-label={`Add a project to ${title(r)}`} disabled={!!lockedWhy} title={lockedWhy} onClick={() => act.newProject(r.id)} />
+          <ButtonView size="md" variant="ghost" label={ps.length > 10 ? `Open the release to see all ${ps.length} projects` : 'Open the release'} iconRight={<ChevronRightIcon size={12} />} onClick={() => go(r.id)} /></div></div>}
       </div>
     );
   };
@@ -316,7 +327,7 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
   /** Finished ones: archive them now, or when they go by themselves */
   const doneNote = (list: Release[]) => {
     const rule = b.catalog.settings?.auto_archive ?? AUTO_ARCHIVE_DEFAULT, on = rule.enabled && (list[0] && isTest(list[0]) ? rule.test_only : true);
-    const done = list.filter(r => b.finished(b.changesIn(r.id))), next = done.filter(r => !r.keep_active && archiveDay(r, rule)).map(r => archiveDay(r, rule)).sort()[0];
+    const done = list.filter(r => b.releaseFinished(r, today)), next = done.filter(r => !r.keep_active && archiveDay(r, rule)).map(r => archiveDay(r, rule)).sort()[0];
     return done.length > 0 && !q && (
       <div className="rv-note"><CheckCircleIcon size={14} /><span>{done.length === 1 ? `${title(done[0])} is finished.` : `${done.length} releases are finished.`} {on && next ? (next <= today ? '' : `${done.length === 1 ? 'It archives' : 'The next one archives'} by itself on ${dayTitle(next, today)}.`) : on ? '' : 'Automatic archiving is off.'}</span>
         <ButtonView size="md" variant="secondary" iconLeft={<ArchiveIcon size={13} />} label="Archive now" disabled={!!lockedWhy} onClick={() => act.archive(done.map(r => r.id), true)} />
@@ -475,34 +486,35 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
   const selBar = () => {
     if ((view === 'releases' || view === 'test') && !cur && pickedR.length) {
       const act0 = pickedR.filter(id => !b.release.get(id)?.archived), arch0 = pickedR.filter(id => b.release.get(id)?.archived);
-      return <div className="rv-sel" data-testid="rv-sel"><b>{plural(pickedR.length, 'release')} ticked</b><span className="rv-dim">{plural(pickedR.reduce((n, id) => n + b.projectsOf(id).length, 0), 'project')}</span><span className="rv-gap" />
+      return <SelBar at={hudAt} onMove={setHudAt}><b>{plural(pickedR.length, 'release')} ticked</b><span className="rv-dim">{plural(pickedR.reduce((n, id) => n + b.projectsOf(id).length, 0), 'project')}</span><span className="rv-gap" />
         {act0.length > 0 && <ButtonView size="md" variant="secondary" iconLeft={<ArchiveIcon size={13} />} label={`Archive ${act0.length}`} disabled={!!lockedWhy} onClick={() => { act.archive(act0, true); setPickR(new Set()); }} />}
         {arch0.length > 0 && <ButtonView size="md" variant="secondary" iconLeft={<UndoIcon size={13} />} label={`Back to active ${arch0.length}`} disabled={!!lockedWhy} onClick={() => { act.archive(arch0, false); setPickR(new Set()); }} />}
-        <ButtonView size="md" variant="secondary" color={RED} iconLeft={<TrashIcon size={13} />} label={`Delete ${pickedR.length}`} disabled={!!lockedWhy} onClick={() => act.deleteReleases(pickedR)} />
-        <ButtonView size="md" variant="ghost" label="Clear" onClick={() => setPickR(new Set())} /></div>;
+        <ButtonView size="md" variant="secondary" color={RED} iconLeft={<TrashIcon size={13} />} label={`Delete ${canDelete.length}`} disabled={!!lockedWhy || !canDelete.length} title={canDelete.length < pickedR.length ? 'Deployed releases are left out: they cannot be deleted' : undefined} onClick={() => act.deleteReleases(canDelete)} />
+        <ButtonView size="md" variant="ghost" label="Clear" onClick={() => setPickR(new Set())} /></SelBar>;
     }
     if (!cur || !pickedC.length) return null;
     const cs = pickedC.map(id => b.change.get(id)!), ps = [...new Set(cs.map(c => c.project))];
     const can = order.filter(e => b.applied[e] && b.count(cs, e).ready.length);
-    return <div className="rv-sel" data-testid="rv-sel"><b>{plural(cs.length, 'change')} ticked</b><span className="rv-dim">in {plural(ps.length, 'project')}</span><span className="rv-gap" />
+    return <SelBar at={hudAt} onMove={setHudAt}><b>{plural(cs.length, 'change')} ticked</b><span className="rv-dim">in {plural(ps.length, 'project')}</span><span className="rv-gap" />
       {can.map(e => <ButtonView key={e} size="md" variant={e === b.prod ? 'secondary' : 'primary'} accentColor="var(--dm-c-6366f1)" color={e === b.prod ? RED : undefined} iconLeft={<RocketLaunchIcon size={12} />} label={`${b.count(cs, e).ready.length} to ${e}`} disabled={!!lockedWhy} onClick={() => ask(plural(cs.length, 'ticked change'), e, cs)} />)}
       {!can.length && <span className="rv-dim">Nothing here is ready to deploy</span>}
-      <ButtonView size="md" variant="secondary" iconLeft={<CalendarIcon size={13} />} label={ps.length > 1 ? `Move ${ps.length} projects` : 'Move project'} disabled={!!lockedWhy} onClick={e => setPicker({ el: e.currentTarget as HTMLElement, title: `Move ${plural(ps.length, 'project')} to`, loose: true, pick: to => { act.moveProjects(ps, to); setPickC(new Set()); } })} />
-      <ButtonView size="md" variant="ghost" label="Clear" onClick={() => setPickC(new Set())} /></div>;
+      <ButtonView size="md" variant="secondary" iconLeft={<CalendarIcon size={13} />} label={ps.length > 1 ? `Move ${ps.length} projects` : 'Move project'} disabled={!!lockedWhy || ps.some(x => !!b.noEdit(b.changesOf(x)))} title={ps.some(x => !!b.noEdit(b.changesOf(x))) ? 'A project that is fully deployed stays in its release' : undefined} onClick={e => setPicker({ el: e.currentTarget as HTMLElement, title: `Move ${plural(ps.length, 'project')} to`, loose: true, pick: to => { act.moveProjects(ps, to); setPickC(new Set()); } })} />
+      <ButtonView size="md" variant="ghost" label="Clear" onClick={() => setPickC(new Set())} /></SelBar>;
   };
 
-  const tabs: [View, ReactNode, string, number][] = [
+  const tabs: [View, ReactNode, string, number | null][] = [
     ['releases', <CalendarIcon key="r" size={14} />, 'Releases', active.length], ['projects', <PackageDependencyIcon key="p" size={14} />, 'Projects', activeProjects.length],
     ['changes', <DatabaseTableIcon key="c" size={14} />, 'Changes', activeChanges.length],
     ...(order.length > 1 ? [['test', <TestTubeIcon key="t" size={14} />, 'Test only', testReleases.length + testProjects.length + testChanges.length] as [View, ReactNode, string, number]] : []), ['conflicts', <MergeIcon key="x" size={14} />, 'Conflicts', conflictCount],
+    ['runs', <HistoryClockIcon key="h" size={14} />, 'Deployments', null],
   ];
   const r = cur ? b.release.get(cur) : undefined;
   return (
     <div className="rv">
       <div className="rv-tabs" role="tablist">{tabs.map(([k, icon, label, n]) => (
-        <button key={k} type="button" role="tab" aria-selected={view === k} className={view === k ? 'is-on' : ''} onClick={() => tab(k)}>{icon}{label}<span className={`rv-n${k === 'conflicts' && n ? ' rv-n--bad' : ''}`}>{n}</span></button>))}</div>
+        <button key={k} type="button" role="tab" aria-selected={view === k} className={view === k ? 'is-on' : ''} onClick={() => tab(k)}>{icon}{label}{n !== null && <span className={`rv-n${k === 'conflicts' && n ? ' rv-n--bad' : ''}`}>{n}</span>}</button>))}</div>
       <div className="rv-main" key={cur ?? view} style={{ display: view === 'conflicts' ? 'none' : undefined }}>
-        {view === 'releases' || view === 'test' ? (r ? releaseView(r) : view === 'test' ? testView() : listView()) : view === 'projects' ? projectsView() : view === 'changes' ? changesView() : null}
+        {view === 'releases' || view === 'test' ? (r ? releaseView(r) : view === 'test' ? testView() : listView()) : view === 'projects' ? projectsView() : view === 'changes' ? changesView() : view === 'runs' ? runs : null}
         {selBar()}
       </div>
       {/* always mounted: its count shows on the tab before it is opened */}
@@ -512,6 +524,38 @@ export function ReleasesBoard({ board: b, rows, testEnv, errors, approvals, toda
         <div className="rv-envs"><b>Columns to show</b>{order.map(e => <CheckboxView key={e} size="md" label={e} checked={!hidden.includes(e)} disabled={!hidden.includes(e) && envs.length === 1} onChange={on => setHidden(h => (on ? h.filter(x => x !== e) : [...h, e]))} />)}</div>
       </PopoverView>
       {picker && <ReleasePicker {...picker} board={b} today={today} title={title} heading={picker.title} onClose={() => setPicker(null)} />}
+    </div>
+  );
+}
+
+type HudAt = { x: number; y: number } | null;
+/** What to do with the ticked rows: as wide as the table under it. Dragged by its handle it floats where you leave it. */
+function SelBar({ at, onMove, children }: { at: HudAt; onMove: (at: HudAt) => void; children: ReactNode }) {
+  const bar = useRef<HTMLDivElement>(null);
+  const from = useRef<{ dx: number; dy: number; x: number; y: number; moved: boolean } | null>(null);
+  const down = (e: PointerEvent<HTMLSpanElement>) => {
+    if (e.button) return;
+    const me = bar.current!.getBoundingClientRect();
+    from.current = { dx: e.clientX - me.left, dy: e.clientY - me.top, x: e.clientX, y: e.clientY, moved: !!at };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  const move = (e: PointerEvent<HTMLSpanElement>) => {
+    const f = from.current, box = bar.current?.closest('.rv')?.getBoundingClientRect();
+    if (!f || !box || (!f.moved && Math.hypot(e.clientX - f.x, e.clientY - f.y) < 5)) return;
+    f.moved = true;
+    const me = bar.current!.getBoundingClientRect(), keep = (v: number, most: number) => Math.round(Math.max(8, Math.min(v, most)));
+    // the first move still measures the full width: the right edge counts once it floats
+    onMove({ x: keep(e.clientX - f.dx - box.left, box.width - (at ? me.width : 80) - 8), y: keep(e.clientY - f.dy - box.top, box.height - me.height - 8) });
+  };
+  const up = () => { from.current = null; };
+  return (
+    <div ref={bar} className={`rv-sel${at ? ' rv-sel--free' : ''}`} data-testid="rv-sel" style={at ? { left: `min(${at.x}px, calc(100% - 120px))`, top: `min(${at.y}px, calc(100% - 54px))` } : undefined}>
+      <span className="rv-grip" title={at ? 'Drag to move; double-click to put it back under the table' : 'Drag to move'} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onDoubleClick={() => onMove(null)}>
+        <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">{[3, 8, 13].flatMap(y => [2.5, 7.5].map(x => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.3" />))}</svg>
+      </span>
+      {children}
+      {at && <IconButtonView size="md" variant="ghost" icon={<CollapseAllIcon size={13} />} title="Put it back under the table" aria-label="Put it back under the table" onClick={() => onMove(null)} />}
     </div>
   );
 }

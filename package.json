@@ -2,7 +2,7 @@
   "name": "dmcr",
   "displayName": "DMCR — Database Management & Change Request",
   "description": "Database change requests for PostgreSQL in VS Code: AI writes deploy / verify / revert SQL from plain English, releases deploy by project to test and prod, with a built-in runner (dmcr.ps1 / dmcr.sh), conflict checks between DBAs, schema and data diff, danger rules and MCP. An alternative to Flyway and Sqitch.",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "license": "MIT",
   "publisher": "salilvnair",
   "repository": {

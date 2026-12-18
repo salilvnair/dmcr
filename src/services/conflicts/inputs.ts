@@ -5,7 +5,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import type { ChangeInput, Resolution } from './analyze';
+import type { ChangeInput, Hotfix, Resolution } from './analyze';
 import { compareChangeIds } from '../../storage/change-order';
 
 const RESOLUTIONS_FILE = 'conflicts.json';
@@ -13,6 +13,12 @@ const RESOLUTIONS_FILE = 'conflicts.json';
 const readJson = (file: string): unknown => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
 const str = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
 
+/** meta.json "hotfix" */
+export function readHotfix(v: unknown): Hotfix | undefined {
+  const h = v as { env?: unknown; reason?: unknown; over?: unknown; base?: unknown } | undefined;
+  if (!h || typeof h !== 'object' || !str(h.env)) return undefined;
+  return { env: str(h.env), reason: str(h.reason) || undefined, over: Array.isArray(h.over) ? h.over.map(str).filter(Boolean) : [], base: typeof h.base === 'string' && h.base.trim() ? h.base : undefined };
+}
 
 export function readResolutions(dir: string): Resolution[] {
   const f = path.join(dir, RESOLUTIONS_FILE);
@@ -54,6 +60,7 @@ export function loadChangeInputs(dir: string): ChangeInput[] {
         deploySql: fs.existsSync(df) ? fs.readFileSync(df, 'utf8').replace(/\$\{schema\}\./g, '') : '',
         merges,
         author: str(meta.created_by) || undefined,
+        hotfix: readHotfix(meta.hotfix),
       };
     });
 }

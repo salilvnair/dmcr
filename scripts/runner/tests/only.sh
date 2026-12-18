@@ -81,5 +81,24 @@ ok "$(jp '(join(" ", @{$_->{blocked}}) =~ /025_needs_test requires 023_test_proj
 ok "$(run deploy --env prod --release 2026-12-31 --json)" 0 "the test only release on prod"
 ok "$(applied "$PROD")" "022" "ships nothing"
 
+echo "== --hotfix: prod before test, only for a change that says so"
+mk 026_not_a_hotfix PRJ-O
+mk 027_hotfix PRJ-O
+echo '{"project":"PRJ-O","hotfix":{"env":"prod","reason":"wrong totals","over":["026_not_a_hotfix"]}}' > "$C/027_hotfix/meta.json"
+ok "$(run deploy --env prod --only 027_hotfix)" 1 "without --hotfix prod still refuses it"
+ok "$(has '027_hotfix is not applied in test')" 1 "and says why"
+ok "$(run deploy --env prod --hotfix)" 1 "--hotfix without --only is refused"
+ok "$(run deploy --env prod --only 026_not_a_hotfix,027_hotfix --hotfix)" 1 "a change that is no hotfix stays refused"
+ok "$(has '026_not_a_hotfix is not applied in test')" 1 "and is the one named"
+ok "$(applied "$PROD")" "022" "nothing ran"
+ok "$(run deploy --env prod --only 027_hotfix --hotfix --dry-run --json)" 0 "a dry run"
+ok "$(jp 'scalar @{$_->{blocked}}')" 0 "is not blocked"
+ok "$(run deploy --env prod --only 027_hotfix --hotfix)" 0 "the hotfix goes to prod first"
+ok "$(has 'HOTFIX: 027_hotfix goes to prod before test (wrong totals)')" 1 "and the log says so"
+ok "$(applied "$PROD")" "022,027" "only that one"
+ok "$(run deploy --only 026_not_a_hotfix,027_hotfix)" 0 "then test"
+ok "$(run deploy --env prod --only 026_not_a_hotfix)" 0 "an older change still follows on prod (out_of_order = block does not count the hotfix)"
+ok "$(applied "$PROD")" "022,026,027" "all there"
+
 echo; echo "RESULT: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

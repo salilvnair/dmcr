@@ -21,6 +21,8 @@ export interface Conflict {
   rows?: RowDiff[]; rowsText?: string;
   oursExpr?: string; theirsExpr?: string;
   resolved?: Resolution;
+  /** ours is a hotfix for this environment, made while theirs was not there yet */
+  hotfix?: { env: string };
 }
 
 export interface AutoMerge { object: string; changes: [string, string]; projects: [string, string]; why: string }

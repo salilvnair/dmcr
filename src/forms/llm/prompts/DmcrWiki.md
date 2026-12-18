@@ -248,7 +248,7 @@ Use the **Environment** picker at the top. Each release card shows how many of i
 
 Click **Deploy** on the release card.
 
-1. A preview opens: "Deploy release \<id\> to \<env\>", "Dry run: nothing has been applied yet." It lists the changes that will be deployed, in order, and the ones this deploy skips.
+1. A preview opens: "Deploy release \<id\> to \<env\>", "Nothing has been applied yet." It lists the changes that will be deployed, in order. Click **Dry run** to check them first: it also shows the ones this deploy skips. It is optional; the deploy makes the same checks before it applies anything.
 2. If the environment would refuse the deploy, the preview says why, and **Deploy in Runner** stays off.
 3. Click **Deploy in Runner**. DMCR switches to the Runner tab and runs the deploy there.
 
@@ -941,7 +941,7 @@ The dialog has **Copy script**, **Download .sql** and **I ran it: refresh <env>*
 
 ### Deploy preview
 
-**Deploy** on a release card runs a dry run first. Nothing is applied. The dialog **Deploy release <id> to <env>** shows:
+**Deploy** on a release card opens the dialog **Deploy release <id> to <env>**. Nothing is applied. It lists the changes at once; **Dry run** (optional) checks them. It shows:
 
 - `N changes will be deployed to <env>` and the plan table (#, Change, Project, Release, Kind), in deploy order.
 - Lock risks of the changes in the plan.
@@ -1197,6 +1197,20 @@ Everything DMCR records in an environment's `dmcr.event_log` is also committed a
 Click a commit or a not-committed change to see its files. Pick a file to see the diff, **Side by side** or **Inline**. **Open the change files** opens the changes in the change viewer.
 
 **Undo commit** shows on the newest commit only while it is not pushed and is not a merge commit. Its files go back to Not committed.
+
+## Hotfix from prod
+
+**Releases > New > Hotfix from prod** is for an urgent fix on production while test runs something else, for example a function a January project already changed on test.
+
+1. Pick the function or view, or choose **Other SQL**. The editor opens with what production runs now, not what test runs.
+2. Make the fix, say why it is urgent and who asked for it, and pick a project and release (a new hotfix project by default).
+3. **Check it on prod** runs deploy, verify and revert there in one transaction that is rolled back. Nothing stays.
+4. **Save and go to deploy** commits the change and opens its deploy. Type the environment's name to deploy it. A required sign-off still applies.
+5. Releases shows the hotfix as on prod and not on test until it is synced. If a change that is not on production defines the same function, **Merge** comes first; then **Sync to test** deploys the hotfix and the merge together.
+
+The environments pick themselves: the production environment from Settings, then the ones before it. Until the merge exists, the other project's change is refused on production, and after that it goes there only together with the merge change.
+
+The change's meta.json holds `"hotfix": { "env", "reason", "over", "base" }`: `over` lists the changes that were not on production when it was made, `base` is the definition it replaced. In the runner it is `deploy --only <id> --hotfix --env prod`; without `--hotfix`, or for any other change, the promotion gate refuses it. Rolling back on production a change listed in `over` puts back the function from before the hotfix, and the rollback preview says so.
 
 ## Importing changes
 

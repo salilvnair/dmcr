@@ -24,16 +24,17 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[mA-Za-z]/g, '').replace(/\
 const slug = (name: string) => name.replace(/\.sql$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^\d+_/, '') || 'change';
 
 /** One runner command; the same pwsh -> Windows PowerShell fallback as the Runner tab. */
-export async function runRunner(ctx: HandlerContext, args: string[], opts: { changesDirOverride?: string; dmcrOverrides?: Record<string, string>; timeoutMs?: number } = {}) {
+export async function runRunner(ctx: HandlerContext, args: string[], opts: { changesDirOverride?: string; dmcrOverrides?: Record<string, string>; timeoutMs?: number; /** what it prints as it works, its debug log included */ onLog?: (text: string) => void } = {}) {
   const { buildRunnerInvocation } = await import('../../../services/runner/invocation.js');
   const inv = await buildRunnerInvocation({ extensionPath: ctx.extensionPath, extensionContext: ctx.extensionContext, args, ...opts });
   if ('error' in inv) throw new Error(inv.error === 'config-needed' ? 'The runner has no dmcr.cfg: set up DMCR Config first.' : `Runner script ${inv.scriptName} not found.`);
+  if (opts.onLog) inv.env['DMCR_DEBUG'] = '1';
   const run = (executor: string) => new Promise<{ stdout: string; stderr: string; code: number | null; missing?: boolean }>(resolve => {
     const child = cp.spawn(executor, inv.spawnArgs, { env: inv.env, shell: false, cwd: inv.cwd });
     let out = ''; let err = '';
     const timer = setTimeout(() => { child.kill(); err += '\ntimed out'; }, opts.timeoutMs ?? 600_000);
     child.stdout.on('data', d => { out += d.toString(); });
-    child.stderr.on('data', d => { err += d.toString(); });
+    child.stderr.on('data', d => { err += d.toString(); opts.onLog?.(d.toString()); });
     child.on('error', (e: NodeJS.ErrnoException) => { clearTimeout(timer); resolve({ stdout: out, stderr: err + String(e), code: 1, missing: e.code === 'ENOENT' }); });
     child.on('close', c => { clearTimeout(timer); resolve({ stdout: out, stderr: err, code: c }); });
   });
@@ -89,7 +90,7 @@ async function previousFor(item: GenItem, earlier: GenItem[], env: string): Prom
 }
 
 /** Called inside withGenerationEnv(target) + withoutSelfCheck, once for the whole batch (they are module-wide). */
-async function generateOne(ctx: HandlerContext, item: GenItem, earlier: GenItem[], target: string, onChunk: (t: string) => void): Promise<DmcrGeneratedChange & { previousFrom?: string }> {
+export async function generateOne(ctx: HandlerContext, item: GenItem, earlier: GenItem[], target: string, onChunk: (t: string) => void, brief?: string[]): Promise<DmcrGeneratedChange & { previousFrom?: string }> {
   const ws = vscode.workspace.workspaceFolders?.[0];
   if (!ws) throw new Error('No workspace folder open.');
   const { buildFreeformNormalizedRequest } = await import('../../../forms/core/panels/freeform-sql-form.js');
@@ -104,10 +105,10 @@ async function generateOne(ctx: HandlerContext, item: GenItem, earlier: GenItem[
   });
   normalized += [
     '',
-    `This SQL already ran on the test environment by hand (file ${item.name}); it has NOT run on ${target}.`,
+    ...(brief ?? [`This SQL already ran on the test environment by hand (file ${item.name}); it has NOT run on ${target}.`,
     `Write deploy.sql as this SQL, verify.sql that checks its result, and revert.sql that puts ${target} back as it was before it.`,
     'deploy.sql must run these statements exactly as the file has them (same text: no SET search_path or other option added to a function), because that is what test has.',
-    'You may add statements before them, such as a backup of the rows a DML statement changes.',
+    'You may add statements before them, such as a backup of the rows a DML statement changes.']),
   ].join('\n');
   const exactRevert = prev ? exactRoutineRevert(item.sql, prev.sql) ?? undefined : undefined;
   const exactRevertFrom = exactRevert ? `the previous version, from ${prev!.from}` : undefined;

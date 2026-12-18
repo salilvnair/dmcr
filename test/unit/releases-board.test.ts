@@ -93,3 +93,22 @@ test('groups: by when it ships, test only after, the archive by year', () => {
   const arch = groupReleases([r('2024-07-02', { archived: true }), r('2026-11-03', { archived: true }), r('2026-01-03', { archived: true })], '2026-12-15', ORDER, 'test');
   assert.deepEqual(arch.map(g => `${g.title}:${g.releases.map(x => x.id)}:${!!g.shut}`), ['2026:2026-11-03,2026-01-03:false', '2024:2024-07-02:true']);
 });
+
+test('a release with everything deployed is finished only from its date on', () => {
+  const r = { id: '2026-12-25', name: 'December', date: '2026-12-25' };
+  const b = new Board({ releases: [r], projects: [{ id: 'CORE', release: r.id }] }, [{ id: '001_a', project: 'CORE', status: 'active', danger: false }], ['test', 'prod'], { test: new Set(['001_a']), prod: new Set(['001_a']) }, {}, 'prod');
+  assert.equal(b.releaseFinished(r, '2026-12-16'), false, 'more can still go in before it ships');
+  assert.equal(b.releaseFinished(r, '2026-12-25'), true);
+  assert.equal(b.waitingForArchive('2026-12-16').length, 0);
+});
+
+test('deployed: not deleted; live everywhere: not changed either', () => {
+  const mk = (applied: Record<string, string[]>) => new Board({ releases: [], projects: [] }, [], ['test', 'prod'], Object.fromEntries(Object.entries(applied).map(([e, l]) => [e, new Set(l)])), {}, 'prod');
+  const cs = [{ id: '001_a', project: '', status: 'active' as const, danger: false }];
+  assert.deepEqual([mk({ test: [], prod: [] }).noDelete(cs), mk({ test: [], prod: [] }).noEdit(cs)], ['', '']);
+  const onTest = mk({ test: ['001_a'], prod: [] });
+  assert.match(onTest.noDelete(cs), /Deployed on test/); assert.equal(onTest.noEdit(cs), '');
+  const live = mk({ test: ['001_a'], prod: ['001_a'] });
+  assert.match(live.noDelete(cs), /test and prod/); assert.ok(live.noEdit(cs));
+  assert.equal(live.noDelete([]), '', 'an empty release can go');
+});

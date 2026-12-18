@@ -209,7 +209,7 @@ export default function App() {
           setSnapshot(msg.payload);
           if (msg.payload.theme) setAppTheme(msg.payload.theme);
           hydrateThemes(msg.payload.themeState);
-          hydrateListPrefs((msg.payload as { listPrefs?: { pageSize?: number } }).listPrefs);
+          hydrateListPrefs((msg.payload as { listPrefs?: { pageSize?: number; deploymentsPageSize?: number } }).listPrefs);
           // Restore UI snapshot only once on initial bootstrap.
           // Do not re-apply in the background after the user has already navigated.
           // The first init decides, with or without a snapshot: a fresh install has none, and a later init

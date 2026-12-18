@@ -9,7 +9,9 @@ import { postMsg } from '../vscode';
 
 export const PAGE_SIZES = [10, 15, 20, 25, 50, 100] as const;
 export const DEFAULT_PAGE_SIZE = 10;
-export type ListPrefs = { pageSize: number };
+/** Releases › Deployments has its own: history is read in longer pages */
+export const DEFAULT_DEPLOYMENTS_SIZE = 50;
+export type ListPrefs = { pageSize: number; deploymentsPageSize: number };
 
 const KEY = 'dmcr.listPrefs.v1';
 const valid = (n: unknown): n is number => typeof n === 'number' && (PAGE_SIZES as readonly number[]).includes(n);
@@ -18,8 +20,8 @@ let prefs: ListPrefs = readCache();
 const listeners = new Set<() => void>();
 
 function readCache(): ListPrefs {
-  try { const raw = localStorage.getItem(KEY); const p = raw ? JSON.parse(raw) : null; if (p && valid(p.pageSize)) return { pageSize: p.pageSize }; } catch { /* no storage */ }
-  return { pageSize: DEFAULT_PAGE_SIZE };
+  try { const raw = localStorage.getItem(KEY); const p = raw ? JSON.parse(raw) : null; if (p) return { pageSize: valid(p.pageSize) ? p.pageSize : DEFAULT_PAGE_SIZE, deploymentsPageSize: valid(p.deploymentsPageSize) ? p.deploymentsPageSize : DEFAULT_DEPLOYMENTS_SIZE }; } catch { /* no storage */ }
+  return { pageSize: DEFAULT_PAGE_SIZE, deploymentsPageSize: DEFAULT_DEPLOYMENTS_SIZE };
 }
 
 function commit(next: ListPrefs, persist: boolean) {
@@ -31,11 +33,20 @@ function commit(next: ListPrefs, persist: boolean) {
 
 /** The saved preferences from the extension (init message). */
 export function hydrateListPrefs(saved: Partial<ListPrefs> | undefined) {
-  if (saved && valid(saved.pageSize)) commit({ pageSize: saved.pageSize }, false);
+  if (!saved) return;
+  commit({ pageSize: valid(saved.pageSize) ? saved.pageSize : prefs.pageSize, deploymentsPageSize: valid(saved.deploymentsPageSize) ? saved.deploymentsPageSize : prefs.deploymentsPageSize }, false);
 }
 
 export function setPageSize(n: number) {
   if (valid(n)) commit({ ...prefs, pageSize: n }, true);
+}
+
+export function setDeploymentsPageSize(n: number) {
+  if (valid(n)) commit({ ...prefs, deploymentsPageSize: n }, true);
+}
+
+export function useDeploymentsPageSize(): number {
+  return useSyncExternalStore(cb => { listeners.add(cb); return () => listeners.delete(cb); }, () => prefs.deploymentsPageSize);
 }
 
 export function usePageSize(): number {

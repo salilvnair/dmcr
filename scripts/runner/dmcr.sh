@@ -35,7 +35,7 @@ shopt -s assoc_expand_once 2>/dev/null || true
 # The caller's stderr, for errors a function must show even when its caller silences it (2>/dev/null)
 exec 7>&2
 
-DMCR_VERSION="1.3.0"
+DMCR_VERSION="1.4.0"
 # BASH_SOURCE[0] is always set when bash 4+ executes this file
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -58,7 +58,7 @@ log_skip()   { [[ "$_JSON_MODE" == "1" ]] && { printf "  ○  %s\n" "$*" >&2; re
 log_done()   { [[ "$_JSON_MODE" == "1" ]] && { printf "  ✓  %s\n" "$*" >&2; return; }; _ansi_enabled && printf "  \033[92m✓\033[0m  \033[92m%s\033[0m\n" "$*" || printf "  ✓  %s\n" "$*"; }
 log_warn()   { [[ "$_JSON_MODE" == "1" ]] && { printf "  ▲  %s\n" "$*" >&2; return; }; _ansi_enabled && printf "  \033[93m▲\033[0m  \033[93m%s\033[0m\n" "$*" || printf "  ▲  %s\n" "$*"; }
 log_error()  { _ansi_enabled && printf "  \033[91m✗\033[0m  \033[91m%s\033[0m\n" "$*" >&2    || printf "  ✗  %s\n" "$*" >&2; }
-log_debug()  { [[ "${DMCR_DEBUG:-0}" == "1" ]] && { _ansi_enabled && printf "  \033[90m·\033[0m  \033[90m%s\033[0m\n" "$*" || printf "  ·  %s\n" "$*"; } || true; }
+log_debug()  { [[ "${DMCR_DEBUG:-0}" == "1" ]] && { _ansi_enabled && printf "  \033[90m·\033[0m  \033[90m%s\033[0m\n" "$*" || printf "  ·  %s\n" "$*"; } >&2 || true; }
 
 # =============================================================================
 # TEMP FILE TRACKING & CLEANUP
@@ -963,6 +963,7 @@ ${post_sql}
 COMMIT;
 SQLTX
     log_debug "PSQL file-tx: $file (wrapper: $tmp)"
+    log_debug "SQL sent:"$'\n'"$(cat "$tmp")"
     local psql_exe
     psql_exe="$(get_psql_exe)"
     local out exit_code=0
@@ -1195,6 +1196,7 @@ run_roundtrip_test() {
         [[ -n "$stop_at_id" && "$id" == "$stop_at_id" ]] && break
     done
     printf '\nROLLBACK;\n' >> "$tmp"
+    [[ "${DMCR_DEBUG:-0}" == "1" ]] && log_debug "SQL sent (one transaction, rolled back at the end):"$'\n'"$(sed -n '/^-- =====/,$p' "$tmp")"
     local o
     for o in $only; do
         if [[ " ${planned[*]+"${planned[*]}"} " != *" $o "* ]]; then
@@ -1334,6 +1336,7 @@ ${file_content}
 ROLLBACK;
 SQLVERIFY
     log_debug "PSQL verify-tx (rollback): $file (wrapper: $tmp)"
+    log_debug "SQL sent:"$'\n'"$(cat "$tmp")"
     local psql_exe
     psql_exe="$(get_psql_exe)"
     local out exit_code=0
@@ -1911,9 +1914,11 @@ assert_deploy_plan() {
     local lid
     for (( i=0; i<n; i++ )); do
         lid="$(basename "${folders[$i]}")"
+        # a hotfix that went straight here jumped the queue on purpose: the changes before it still follow
+        [[ -n "${CI_HOTFIX[$lid]:-}" && "${CI_HOTFIX[$lid],,}" == "${CFG_ENV,,}" ]] && continue
         [[ -n "${applied[$lid]:-}" ]] && in_scope "$lid" 1 && last_applied=$i
     done
-    local plan=() problems=() id
+    local plan=() problems=() id n_hotfix=0
     for (( i=0; i<n; i++ )); do
         id="$(basename "${folders[$i]}")"
         if [[ -z "${applied[$id]:-}" ]] && ! echo "$id" | grep -qiE '(^|_)danger_' && in_scope "$id"; then
@@ -1962,6 +1967,10 @@ assert_deploy_plan() {
         local f row k name chk
         for f in "${plan[@]}"; do
             id="${f##*/}"
+            if [[ ${HOTFIX_RUN:-0} -eq 1 && -z "${src[$id]+x}" && -n "${CI_HOTFIX[$id]:-}" && "${CI_HOTFIX[$id],,}" == "${CFG_ENV,,}" ]]; then
+                log_warn "HOTFIX: $id goes to $CFG_ENV before $promote_from${CI_HOTFIX_WHY[$id]:+ (${CI_HOTFIX_WHY[$id]})}. Deploy it to $promote_from next."
+                n_hotfix=$((n_hotfix+1)); continue
+            fi
             if [[ -z "${src[$id]+x}" ]]; then problems+=("$id is not applied in $promote_from"); continue; fi
             row="${src[$id]}:"
             for name in deploy verify revert; do
@@ -1987,7 +1996,7 @@ assert_deploy_plan() {
         for p in "${problems[@]}"; do log_error "  >> $p"; done
         return 1
     fi
-    [[ -n "$promote_from" && ${#plan[@]} -gt 0 ]] && log_info "Promotion gate OK — ${#plan[@]} change(s) applied in '$promote_from' with identical files"
+    [[ -n "$promote_from" && ${#plan[@]} -gt $n_hotfix ]] && log_info "Promotion gate OK — $(( ${#plan[@]} - n_hotfix )) change(s) applied in '$promote_from' with identical files"
     return 0
 }
 
@@ -2170,7 +2179,7 @@ read_meta_app_name() {
 # "environments": the only environments the change may go to (none = every one). In any other environment it is
 # "elsewhere": deploys skip it like a dropped change, and it is not pending or counted in a release there.
 CHANGE_KINDS="insert update delete dml ddl function type other"
-declare -A CI_PROJECT=() CI_PTYPE=() CI_RELEASE=() CI_KIND=() CI_REQ_BY=() CI_CREATED_BY=() CI_CREATED_AT=() CI_TICKET=() CI_DROPPED=() CI_DROP_REASON=() CI_REQUIRES=() CI_TAGS=() CI_ELSEWHERE=()
+declare -A CI_PROJECT=() CI_PTYPE=() CI_RELEASE=() CI_KIND=() CI_REQ_BY=() CI_CREATED_BY=() CI_CREATED_AT=() CI_TICKET=() CI_DROPPED=() CI_DROP_REASON=() CI_REQUIRES=() CI_TAGS=() CI_ELSEWHERE=() CI_HOTFIX=() CI_HOTFIX_WHY=()
 
 # ,"tags":[...] for a change whose meta.json has tags (CI_TAGS is \x1e-separated), else nothing
 tags_json() {
@@ -2285,7 +2294,9 @@ sub info {
              created_at => fld($m, 'created_at'), ticket => fld($m, 'ticket'), dropped => 0, reason => '',
              requires => join(',', grep { defined && !ref } @{ ref $m->{requires} eq 'ARRAY' ? $m->{requires} : [] }),
              tags => join("\x1e", map { s/[\x1e\x1f\r\n\t]/ /gr } grep { defined && !ref && length } @{ ref $m->{tags} eq 'ARRAY' ? $m->{tags} : [] }),
-             danger => ($id =~ /(^|_)danger_/i ? 1 : 0));
+             danger => ($id =~ /(^|_)danger_/i ? 1 : 0),
+             # "hotfix": { "env": "prod", "reason": "..." }: made from what that environment runs, it may go there first
+             hotfix => fld($m->{hotfix}, 'env'), hotfix_why => fld($m->{hotfix}, 'reason'));
     my ($limp, $limr);
     $i{kind} = kind_of(rd("$dir/$id/deploy.sql")) unless length $i{kind};
     if (lc fld($m, 'status') eq 'dropped') { my $w = fld($m, 'dropped_reason'); $i{dropped} = 1; $i{reason} = 'change not going' . (length $w ? ": $w" : ''); }
@@ -2308,7 +2319,7 @@ sub info {
     return \%i;
 }
 if ($mode eq 'info') {
-    for my $id (@ids, @rids) { my $i = info($id); print join("\x1f", @$i{qw(id project ptype release kind req_by created_by created_at ticket dropped reason requires tags elsewhere)}), "\n"; }
+    for my $id (@ids, @rids) { my $i = info($id); print join("\x1f", @$i{qw(id project ptype release kind req_by created_by created_at ticket dropped reason requires tags elsewhere hotfix hotfix_why)}), "\n"; }
 } elsif ($mode eq 'issues') {
     if (length $caterr) { print "RELEASES  releases.json could not be read: $caterr\n"; exit 0; }
     if ($cat) {
@@ -2415,13 +2426,13 @@ _scope_perl() { DMCR_CUR_ENV="${CFG_ENV:-}" perl -e "$_DMCR_SCOPE_PL" "$CFG_CHAN
 load_change_infos() {
     [[ "$CI_LOADED" == "1" ]] && return 0
     CI_LOADED=1
-    local id project ptype release kind req_by created_by created_at ticket dropped reason requires tags elsewhere
-    while IFS=$'\x1f' read -r id project ptype release kind req_by created_by created_at ticket dropped reason requires tags elsewhere; do
+    local id project ptype release kind req_by created_by created_at ticket dropped reason requires tags elsewhere hotfix hotfix_why
+    while IFS=$'\x1f' read -r id project ptype release kind req_by created_by created_at ticket dropped reason requires tags elsewhere hotfix hotfix_why; do
         [[ -n "$id" ]] || continue
         CI_PROJECT["$id"]="$project"; CI_PTYPE["$id"]="$ptype"; CI_RELEASE["$id"]="$release"; CI_KIND["$id"]="$kind"
         CI_REQ_BY["$id"]="$req_by"; CI_CREATED_BY["$id"]="$created_by"; CI_CREATED_AT["$id"]="$created_at"; CI_TICKET["$id"]="$ticket"
         CI_DROPPED["$id"]="$dropped"; CI_DROP_REASON["$id"]="$reason"; CI_REQUIRES["$id"]="$requires"; CI_TAGS["$id"]="$tags"
-        CI_ELSEWHERE["$id"]="${elsewhere:-0}"
+        CI_ELSEWHERE["$id"]="${elsewhere:-0}"; CI_HOTFIX["$id"]="${hotfix:-}"; CI_HOTFIX_WHY["$id"]="${hotfix_why:-}"
     done < <(_scope_perl info)
 }
 
@@ -2559,8 +2570,8 @@ assert_no_conflicts() {
     out="$(unset PGPASSWORD DMCR_PGPASSWORD DMCR_ENV_PGPASSWORD DMCR_CONN DMCR_PROMOTE_FROM_CONN
            export ELECTRON_RUN_AS_NODE=1
            # a long list goes on stdin (--ids -): one argument holds at most 128 KiB on Linux
-           if [[ ${#ids} -gt 8000 ]]; then exec "$node" "$helper" --changes "$CFG_CHANGES_DIR" --ids - 2>"$errf" <<< "$ids"
-           else exec "$node" "$helper" --changes "$CFG_CHANGES_DIR" --ids "$ids" 2>"$errf" </dev/null; fi)" || rc=$?
+           if [[ ${#ids} -gt 8000 ]]; then exec "$node" "$helper" --changes "$CFG_CHANGES_DIR" --env "$CFG_ENV" --ids - 2>"$errf" <<< "$ids"
+           else exec "$node" "$helper" --changes "$CFG_CHANGES_DIR" --env "$CFG_ENV" --ids "$ids" 2>"$errf" </dev/null; fi)" || rc=$?
 
     # {"conflicts":[...]} -> count, the list as text, the array as JSON (one line each)
     local parsed=""
@@ -3807,6 +3818,7 @@ show_help() {
     printf "\n"
     printf "${g}  GLOBAL OPTIONS${r}\n"
     printf "${y}    --dry-run             ${gr}  (deploy, revertLast, revert <id>, revert to, scoped revert) Show what would run; change nothing.${r}\n"
+    printf "${y}    --hotfix              ${gr}  (deploy --only) Let a hotfix for this environment go before the one it promotes from.${r}\n"
     printf "${y}    --allow-prod          ${gr}  (test) Allow 'test' against an environment named prod.${r}\n"
     printf "${y}    --to <id|@tag>        ${gr}  (deploy, test) Stop at a specific change_id or release tag.${r}\n"
     printf "${y}    --release <id>        ${gr}  (deploy/revert/status) Only changes whose project is in this release.${r}\n"
@@ -3842,6 +3854,7 @@ main() {
     local deploy_to=""
     local test_only="" only_given=0
     local allow_prod=0
+    HOTFIX_RUN=0
     local config_path="${DMCR_CONFIG:-${SCRIPT_DIR}/dmcr.cfg}"
     local env_override=""
     local scope_release="" scope_project="" scope_kind=""
@@ -3860,6 +3873,7 @@ main() {
             --debug)     DMCR_DEBUG=1 ;;
             --dry-run)   dry_run=1 ;;
             --allow-prod) allow_prod=1 ;;
+            --hotfix)    HOTFIX_RUN=1 ;;
             --revoke)    revoke=1 ;;
             --revert)    manual_revert=1 ;;
             --by|--note)
@@ -3919,6 +3933,9 @@ main() {
         done
         [[ -n "$SCOPE_CHANGES" ]] || { log_error "Missing value for --only"; exit 1; }
     fi
+    # deploy --hotfix: a hotfix for this environment (meta.json "hotfix") may go before the environment it promotes from.
+    # Only with --only, so nothing else slips through with it
+    if [[ $HOTFIX_RUN -eq 1 && ( "$command" != "deploy" || $only_given -ne 1 ) ]]; then log_error "--hotfix goes with deploy --only <change_id>"; exit 1; fi
     arg1="${positional[1]:-}"
     arg2="${positional[2]:-}"
     arg3="${positional[3]:-}"
@@ -3992,7 +4009,7 @@ main() {
     set_session_schema "${CFG_PLACEHOLDERS[schema]:-}"
 
     if [[ "$DMCR_DEBUG" == "1" ]]; then
-        cmd_show_config 0
+        cmd_show_config 0 >&2   # stdout holds only the answer
         log_debug "Command=$command arg1=$arg1 arg2=$arg2"
     fi
 

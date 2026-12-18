@@ -1,0 +1,17 @@
+/* The full log of a run in a popup: the Runner tab's card, with its own scroll */
+.rlog { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.rlog .rp-run-card { margin: 0; flex-shrink: 0; }
+.rlog-head { cursor: pointer; user-select: none; min-height: 28px; }
+.rlog-head .rp-run-card-cmd { flex: 1; }
+.rlog-head .rp-run-card-prefix, .rlog-head .rp-run-card-args, .rlog-head .rp-run-card-elapsed, .rlog-head .rp-run-card-chevron { color: var(--dm-c-94a3b8); }
+.rlog-body { max-height: 340px; overflow: auto; }
+.rlog-body .rp-output-line { font-size: 12px; overflow-wrap: anywhere; word-break: normal; }
+.rlog-debug { opacity: 0.72; }
+
+/* A button that matters without shouting: tinted, not filled */
+.dm-soft { --dm-soft: var(--dm-c-f87171); color: var(--dm-soft) !important; background: color-mix(in srgb, var(--dm-soft) 14%, transparent) !important; border: 1px solid color-mix(in srgb, var(--dm-soft) 34%, transparent) !important; }
+.dm-soft--green { --dm-soft: var(--dm-c-4ade80); }
+.dm-soft:hover:not(:disabled) { background: color-mix(in srgb, var(--dm-soft) 24%, transparent) !important; }
+.dm-soft:disabled { opacity: 0.5; }
+[data-theme="light"] .dm-soft--red { color: #b91c1c !important; }
+[data-theme="light"] .dm-soft--green { color: #166534 !important; }

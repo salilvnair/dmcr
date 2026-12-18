@@ -12,6 +12,7 @@ import { effectivePromoteFrom } from './dmcr-cfg';
 import { cleanEnvs } from '../../../services/releases/env-limits';
 import { getUserCfgPath } from "../../../storage/runner-paths";
 import { compareChangeIds, isChangeFolder } from '../../../storage/change-order';
+import { readHotfix } from '../../../services/conflicts/inputs';
 import { describeCatalogChange } from '../../../services/releases/catalog-change';
 
 export const PROJECT_TYPES = ['new', 'bugfix', 'cr', 'hotfix', 'other'] as const;
@@ -165,6 +166,10 @@ export async function buildReleaseData() {
           ticket: str(meta.ticket), status: str(meta.status).toLowerCase() === 'dropped' ? 'dropped' : 'active',
           dropped_reason: str(meta.dropped_reason), danger: /(^|_)danger_/i.test(id), metaError,
           environments: Array.isArray(meta.environments) ? meta.environments.map(e => String(e).trim()).filter(Boolean) : [],
+          // made from what this environment runs: it may go there first (Hotfix from prod)
+          hotfix: readHotfix(meta.hotfix),
+          // a merge change: the two changes it puts together
+          merges: Array.isArray(meta.merges) ? [...new Set((meta.merges as { changes?: unknown[] }[]).flatMap(m => (Array.isArray(m?.changes) ? m.changes.map(String) : [])))] : undefined,
           requires: Array.isArray(meta.requires) ? meta.requires.map(r => String(r).trim()).filter(Boolean) : [],
           // lock / safety lint of deploy.sql (advisory)
           lint: lintDeploySql(deploySql),
@@ -226,7 +231,9 @@ export async function handleReleaseMessage(ctx: HandlerContext, msg: Message): P
     case 'saveReleaseCatalog': {
       // commit: a save the page made on its own (auto-archive) is committed and pushed with this message at once,
       // so it never sits uncommitted in the DBA's folder; note says what happened
-      const { catalog, requestId, commit, note } = (msg.payload ?? {}) as { catalog?: ReleaseCatalog; requestId?: string; commit?: string; note?: string };
+      // changeProjects: changes whose project changes with it (a deleted project lets go of its changes, the undo
+      // gives them back), in the same commit; '' = no project
+      const { catalog, requestId, commit, note, changeProjects } = (msg.payload ?? {}) as { catalog?: ReleaseCatalog; requestId?: string; commit?: string; note?: string; changeProjects?: Record<string, string> };
       try {
         if (!(await getDbaName())) throw new Error(DBA_REQUIRED);
         if (!catalog || !Array.isArray(catalog.releases) || !Array.isArray(catalog.projects)) throw new Error('No releases / projects given');
@@ -268,14 +275,24 @@ export async function handleReleaseMessage(ctx: HandlerContext, msg: Message): P
         // the settings kept with the releases (auto-archive): as given, else what the file had
         const settings = cleanSettings(catalog.settings ?? before?.settings);
         if (settings) clean.settings = settings;
+        const metas = Object.entries(changeProjects ?? {}).map(([id, project]) => {
+          if (!/^\d{3,}_[\w-]+$/.test(id) || !fs.existsSync(path.join(dir, id))) throw new Error(`Not a change folder: ${id}`);
+          if (project && !clean.projects.some(p => p.id === project)) throw new Error(`Project ${project} is not in the list`);
+          const metaFile = path.join(dir, id, 'meta.json');
+          const meta = (fs.existsSync(metaFile) ? readJson(metaFile) : {}) as Record<string, unknown>;
+          if (project) meta.project = project; else delete meta.project;
+          return { metaFile, meta };
+        });
         fs.mkdirSync(dir, { recursive: true });
+        for (const m of metas) fs.writeFileSync(m.metaFile, JSON.stringify(m.meta, null, 2) + '\n', 'utf8');
         fs.writeFileSync(file, JSON.stringify(clean, null, 2) + '\n', 'utf8');
         // every edit is committed (and pushed) at once: the other DBA and CI never deploy from an older plan
         // (a project marked not going here but not committed would still ship from their copy)
-        const { commitAndPush, isGitRepo } = await import('../../../services/git/git-service.js');
+        const { commitAndPush, commitPathsAndPush, isGitRepo } = await import('../../../services/git/git-service.js');
         if (await isGitRepo()) {
           const what = describeCatalogChange(before, clean);
-          const r = await commitAndPush(file, commit || `chore(dmcr): ${what} (releases.json)`);
+          const message = commit || `chore(dmcr): ${what} (releases.json)`;
+          const r = metas.length ? await commitPathsAndPush([file, ...metas.map(m => m.metaFile)], message) : await commitAndPush(file, message);
           const said = r.ok
             ? (r.message || (r.committed ? `committed ${r.commitHash ?? ''}${r.pushed ? ' and pushed' : ''}`.trim() : 'nothing to commit'))
             : `saved, not committed: ${r.error || 'commit failed'}`;

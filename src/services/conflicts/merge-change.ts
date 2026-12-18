@@ -41,22 +41,18 @@ export function buildMergeChange(c: Conflict, input: MergeInput): MergeSql {
   throw new Error(`A ${c.kind} conflict is resolved by changing one side or by recording the decision; a merge change cannot fix it.`);
 }
 
-function definitionMerge(c: Conflict, input: MergeInput, sides: string): MergeSql {
-  const result = (input.result ?? '').trim();
-  if (!result) throw new Error('The merged definition is empty.');
-  if (hasMarkers(result)) throw new Error('Resolve every conflict first: the result still has <<<<<<< / ======= / >>>>>>> markers.');
-  const isFn = c.key.startsWith('function:');
-  const isView = c.key.startsWith('view:');
-  if (!isFn && !isView) throw new Error('Merge changes are built for functions and views; resolve a trigger by editing one side.');
-  const obj = c.object;
+/**
+ * One function or view put in place as `result`, whatever is there now: the definition it replaces is kept in a
+ * backup table, so revert.sql restores exactly what that environment had.
+ */
+export function buildReplacement(obj: string, kind: 'function' | 'view', result: string, text: { what: string; wrong: string; head: string[] }): { deploySql: string; verifySql: string; revertSql: string } {
+  const isFn = kind === 'function';
   const def = /;\s*$/.test(result) ? result : `${result};`;
   const getDef = isFn
     ? `SELECT CASE WHEN to_regprocedure(${lit(obj)}) IS NULL THEN NULL ELSE pg_get_functiondef(to_regprocedure(${lit(obj)})) END AS def`
     : `SELECT CASE WHEN to_regclass(${lit(obj)}) IS NULL THEN NULL ELSE 'CREATE OR REPLACE VIEW ${obj} AS ' || pg_get_viewdef(to_regclass(${lit(obj)})) END AS def`;
   const deploySql = [
-    `-- DMCR merge change: ${obj}`,
-    `-- Merges ${sides}: both change ${obj}, and whichever deployed last`,
-    `-- would drop the other's lines. This puts the merged definition in place, after both.`,
+    ...text.head,
     `-- The definition it replaces is kept in ${BAK} so revert restores it exactly.`,
     '',
     `CREATE TABLE IF NOT EXISTS ${BAK} AS`,
@@ -71,22 +67,22 @@ function definitionMerge(c: Conflict, input: MergeInput, sides: string): MergeSq
   const expectedMd5 = body !== null && /\$\{[A-Za-z_]\w*\}/.test(body) ? `md5($dmcr_merged$${body}$dmcr_merged$)` : `'${md5}'`;
   const appliedCheck = isFn
     ? (md5
-      ? `    IF to_regprocedure(${lit(obj)}) IS NULL OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(${lit(obj)})) <> ${expectedMd5} THEN\n      RAISE EXCEPTION '${obj} is not the merged definition';\n    END IF;`
+      ? `    IF to_regprocedure(${lit(obj)}) IS NULL OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(${lit(obj)})) <> ${expectedMd5} THEN\n      RAISE EXCEPTION '${text.wrong}';\n    END IF;`
       : `    IF to_regprocedure(${lit(obj)}) IS NULL THEN\n      RAISE EXCEPTION '${obj} is missing';\n    END IF;`)
     : `    IF to_regclass(${lit(obj)}) IS NULL THEN\n      RAISE EXCEPTION '${obj} is missing';\n    END IF;`;
   const verifySql = [
-    `-- Verify: merge of ${obj}`,
-    '-- Applied: the merged definition is in place and the backup exists. Reverted: the backup is gone.',
+    `-- Verify: ${text.what}`,
+    '-- Applied: the new definition is in place and the backup exists. Reverted: the backup is gone.',
     'DO $verify$',
     'BEGIN',
     "  IF EXISTS (SELECT 1 FROM dmcr.change_log WHERE change_id = '__DMCR_CHANGE_ID__') THEN",
     appliedCheck,
     `    IF to_regclass('${BAK}') IS NULL THEN`,
-    `      RAISE EXCEPTION 'merge of ${obj} is applied but ${BAK} is missing';`,
+    `      RAISE EXCEPTION '${text.what} is applied but ${BAK} is missing';`,
     '    END IF;',
     '  ELSE',
     `    IF to_regclass('${BAK}') IS NOT NULL THEN`,
-    `      RAISE EXCEPTION 'merge of ${obj} is not applied but ${BAK} still exists';`,
+    `      RAISE EXCEPTION '${text.what} is not applied but ${BAK} still exists';`,
     '    END IF;',
     '  END IF;',
     'END',
@@ -95,8 +91,8 @@ function definitionMerge(c: Conflict, input: MergeInput, sides: string): MergeSq
   ].join('\n');
   const dropIt = isFn ? `DROP FUNCTION IF EXISTS ${obj}` : `DROP VIEW IF EXISTS ${obj}`;
   const revertSql = [
-    `-- Revert: merge of ${obj}`,
-    `-- Puts back the definition kept in ${BAK} (the one in place before the merge). Safe to re-run.`,
+    `-- Revert: ${text.what}`,
+    `-- Puts back the definition kept in ${BAK} (the one in place before this change). Safe to re-run.`,
     'DO $revert$',
     'DECLARE d text;',
     'BEGIN',
@@ -110,7 +106,26 @@ function definitionMerge(c: Conflict, input: MergeInput, sides: string): MergeSq
     `DROP TABLE IF EXISTS ${BAK};`,
     '',
   ].join('\n');
-  return { changeName: `merge_${slug(obj)}`, deploySql, verifySql, revertSql, description: `Merges ${sides}: both change ${obj}.` };
+  return { deploySql, verifySql, revertSql };
+}
+
+function definitionMerge(c: Conflict, input: MergeInput, sides: string): MergeSql {
+  const result = (input.result ?? '').trim();
+  if (!result) throw new Error('The merged definition is empty.');
+  if (hasMarkers(result)) throw new Error('Resolve every conflict first: the result still has <<<<<<< / ======= / >>>>>>> markers.');
+  const isFn = c.key.startsWith('function:');
+  const isView = c.key.startsWith('view:');
+  if (!isFn && !isView) throw new Error('Merge changes are built for functions and views; resolve a trigger by editing one side.');
+  const obj = c.object;
+  const r = buildReplacement(obj, isFn ? 'function' : 'view', result, {
+    what: `merge of ${obj}`, wrong: `${obj} is not the merged definition`,
+    head: [
+      `-- DMCR merge change: ${obj}`,
+      `-- Merges ${sides}: both change ${obj}, and whichever deployed last`,
+      `-- would drop the other's lines. This puts the merged definition in place, after both.`,
+    ],
+  });
+  return { changeName: `merge_${slug(obj)}`, ...r, description: `Merges ${sides}: both change ${obj}.` };
 }
 
 function dataMerge(c: Conflict, input: MergeInput, sides: string): MergeSql {

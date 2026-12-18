@@ -1,10 +1,10 @@
 /* ── Releases page: same visual language as Home (cards, colored badges) and Schema Diff (header, intro banner) ── */
-.rl-page { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.rl-page { --rl-side: clamp(20px, 2.8vw, 80px); display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 
 /* Header */
 .rl-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 12px 20px 10px; border-bottom: 1px solid var(--border-color, color-mix(in srgb, var(--dm-c-ffffff) 8%, transparent));
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px; flex-wrap: wrap;
+  padding: 12px var(--rl-side) 10px; border-bottom: 1px solid var(--border-color, color-mix(in srgb, var(--dm-c-ffffff) 8%, transparent));
 }
 .rl-head-title { display: flex; align-items: center; gap: 8px; }
 .rl-title { font-size: 15px; font-weight: 700; color: var(--text-primary, var(--dm-c-e2e8f0)); }
@@ -19,7 +19,7 @@
 
 /* Intro banner (Schema Diff style) */
 .rl-intro {
-  display: flex; align-items: center; gap: 12px; margin: 14px 20px 0; padding: 10px 14px; border-radius: 10px;
+  display: flex; align-items: center; gap: 12px; margin: 14px var(--rl-side) 0; padding: 10px 14px; border-radius: 10px;
   background: color-mix(in srgb, var(--dm-c-6366f1) 7%, transparent); border: 1px solid color-mix(in srgb, var(--dm-c-6366f1) 22%, transparent); border-left: 3px solid var(--dm-c-6366f1);
 }
 .rl-intro-icon {
@@ -40,7 +40,7 @@
 .rl-dba--unset:hover { background: color-mix(in srgb, var(--dm-c-fbbf24) 14%, transparent); }
 
 /* Stat cards (home-card look) */
-.rl-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 20px 0; }
+.rl-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px var(--rl-side) 0; }
 .rl-stat-card {
   display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 2px; align-items: center;
   padding: 12px 14px; border-radius: 10px; border: 1px solid var(--ce-border, color-mix(in srgb, var(--dm-c-ffffff) 7%, transparent));
@@ -54,11 +54,11 @@
 .rl-stat-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--rl-c); }
 .rl-stat-sub { grid-column: 2; font-size: 11px; color: var(--text-muted, var(--dm-c-94a3b8)); }
 
-.rl-toolbar { display: flex; align-items: center; gap: 8px; margin: 12px 20px 0; }
+.rl-toolbar { display: flex; align-items: center; gap: 8px; margin: 12px var(--rl-side) 0; }
 .rl-toolbar-gap { flex: 1; }
 
 .rl-notice {
-  display: flex; align-items: center; gap: 8px; margin: 10px 20px 0; padding: 8px 12px; border-radius: 8px; font-size: 12px;
+  display: flex; align-items: center; gap: 8px; margin: 10px var(--rl-side) 0; padding: 8px 12px; border-radius: 8px; font-size: 12px;
   border: 1px solid; line-height: 1.5;
 }
 .rl-notice--ok    { color: var(--dm-c-4ade80); background: color-mix(in srgb, var(--dm-c-4ade80) 6%, transparent); border-color: color-mix(in srgb, var(--dm-c-4ade80) 25%, transparent); }
@@ -72,7 +72,7 @@
 .rl-notice--flush { margin: 0 0 4px; }
 .rl-notice--warn  { color: var(--dm-c-fbbf24); background: color-mix(in srgb, var(--dm-c-fbbf24) 6%, transparent); border-color: color-mix(in srgb, var(--dm-c-fbbf24) 30%, transparent); }
 
-.rl-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 20px 40px; display: flex; flex-direction: column; gap: 12px; }
+.rl-body { flex: 1; min-height: 0; overflow: auto; padding: 12px var(--rl-side) 40px; display: flex; flex-direction: column; gap: 12px; }
 .rl-body > * { flex-shrink: 0; }
 
 /* Empty state: three steps */
@@ -313,7 +313,7 @@
 .rl-loader-pct { font-size: 11.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 
 /* manual (danger_) changes waiting on the environment */
-.rl-manual { display: flex; gap: 12px; align-items: flex-start; margin: 12px 20px 0; padding: 12px 16px; border-radius: 12px; color: var(--bs-status-error); background: color-mix(in srgb, var(--bs-status-error) 8%, transparent); border: 1px solid color-mix(in srgb, var(--bs-status-error) 35%, transparent); }
+.rl-manual { display: flex; gap: 12px; align-items: flex-start; margin: 12px var(--rl-side) 0; padding: 12px 16px; border-radius: 12px; color: var(--bs-status-error); background: color-mix(in srgb, var(--bs-status-error) 8%, transparent); border: 1px solid color-mix(in srgb, var(--bs-status-error) 35%, transparent); }
 .rl-manual > svg { flex-shrink: 0; margin-top: 2px; }
 .rl-manual-body { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-primary); }
 .rl-manual-body > b { color: var(--bs-status-error); font-size: 13.5px; }

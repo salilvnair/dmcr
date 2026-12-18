@@ -83,7 +83,8 @@ export async function handleConflictMessage(ctx: HandlerContext, msg: Message): 
         // so reverting it never drops the other DBA's change (kept only when the merge change is saved)
         const theirsRevert = path.join(await changesDir(), c.theirs.changeId, 'revert.sql');
         const oldRevert = fs.existsSync(theirsRevert) ? fs.readFileSync(theirsRevert, 'utf8') : '';
-        const newRevert = oldRevert ? retargetRevert(c, oldRevert) : null;
+        // a hotfix: theirs is applied and already checked on test, so its files stay as they are
+        const newRevert = oldRevert && !c.hotfix ? retargetRevert(c, oldRevert) : null;
         if (newRevert) fs.writeFileSync(theirsRevert, newRevert);
         // both added it: its verify.sql must accept the earlier side's definition once reverted
         const theirsVerify = path.join(await changesDir(), c.theirs.changeId, 'verify.sql');

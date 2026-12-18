@@ -144,8 +144,16 @@ export async function handleRunnerMessage(ctx: HandlerContext, msg: Message): Pr
       return true;
     }
 
+    /* the Deployments tab: what the runner printed for one deployment, when it ran on this PC */
+    case "runLog": {
+      const { env = '', id = '' } = (msg.payload ?? {}) as { env?: string; id?: string };
+      const { readRunLog } = await import('../../../services/runner/run-logs.js');
+      webview.postMessage({ type: 'runLog', payload: { env, id, ...(readRunLog(env, id) ?? { missing: true }) } });
+      return true;
+    }
+
     case "runDmcr": {
-      const { args = [], scriptPath: customScript, captureId } = msg.payload as { args?: string[]; scriptPath?: string; captureId?: string };
+      const { args = [], scriptPath: customScript, captureId, verbose } = msg.payload as { args?: string[]; scriptPath?: string; captureId?: string; /** the runner's full debug log, streamed with its colours (Releases: the log of a deploy) */ verbose?: boolean };
       // captureId: a read-only run for another page (Releases: release list, dry runs). Nothing reaches
       // the Runner terminal or its history; the JSON result comes back as dmcrCaptureResult.
       const capture = typeof captureId === 'string' && captureId ? captureId : null;
@@ -156,7 +164,7 @@ export async function handleRunnerMessage(ctx: HandlerContext, msg: Message): Pr
         if (m.type === 'terminalData') {
           captureText += String(m.payload ?? '');
           // a deploy from the Releases popup shows each change as it goes
-          if (args[0] === 'deploy' && !args.includes('--dry-run')) webview.postMessage({ type: 'dmcrCaptureProgress', payload: { captureId: capture, text: String(m.payload ?? '').replace(/\x1b\[[0-9;]*[mA-Za-z]/g, '') } });
+          if (verbose || (args[0] === 'deploy' && !args.includes('--dry-run'))) webview.postMessage({ type: 'dmcrCaptureProgress', payload: { captureId: capture, text: String(m.payload ?? '').replace(/\x1b\[[0-9;]*[mA-Za-z]/g, ''), ...(verbose ? { ansi: String(m.payload ?? '') } : {}) } });
           return;
         }
         if (m.type === 'terminalJsonResult') {
@@ -202,6 +210,7 @@ export async function handleRunnerMessage(ctx: HandlerContext, msg: Message): Pr
         return true;
       }
       const { executor, spawnArgs, env: runEnv, cwd: wsRootForRun, script: resolvedScript, jsonArgs, extraArgs } = inv;
+      if (verbose) runEnv['DMCR_DEBUG'] = '1';
       const isWindows = process.platform === 'win32';
       const baseCommand = args[0]?.toLowerCase() ?? '';
 
@@ -290,6 +299,7 @@ export async function handleRunnerMessage(ctx: HandlerContext, msg: Message): Pr
       const finalize = (code: number | null, retryChild?: cp.ChildProcess) => {
         if (settled) return;
         settled = true;
+        if (/^(deploy|revert|revertlast|revert-last)$/.test(baseCommand) && !args.includes('--dry-run')) void import('../../../services/runner/run-logs.js').then(l => l.saveRunLog(args, stderrCapture));
         // what this run did goes to git too
         void import('../../../services/history/history-sync.js').then(h => h.syncAfterRun(ctx, webview, baseCommand, args, () => {
           try { const f = getUserCfgPath(); return f && fs.existsSync(f) ? cfgActiveEnv(parseDmcrIni(fs.readFileSync(f, 'utf8'))) : ''; } catch { return ''; }
@@ -800,7 +810,12 @@ async function unresolvedConflictsFor(rows: StatusRow[], deployArgs: string[], d
   return unresolvedConflicts(dir, x => pending.has(x.changeId)
     && (!only.length || only.includes(x.changeId.toLowerCase()))
     && (!releases.length || releases.includes(x.release.toLowerCase()))
-    && (!projects.length || projects.includes(x.project.toLowerCase())));
+    && (!projects.length || projects.includes(x.project.toLowerCase())),
+    deployArgs.includes('--env') ? deployArgs[deployArgs.indexOf('--env') + 1] : activeEnvName());
+}
+
+function activeEnvName(): string {
+  try { const p = getUserCfgPath(); return p && fs.existsSync(p) ? cfgActiveEnv(parseDmcrIni(fs.readFileSync(p, 'utf8'))) : ''; } catch { return ''; }
 }
 
 /** conflict_check under [dmcr] in dmcr.cfg, as the runners read it: block (default), warn or off */

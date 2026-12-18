@@ -278,6 +278,12 @@ environment is a column that shows what is deployed there.
   change outside your pick depends on them.
 - **Script for DBeaver.** A danger change is run by hand: download its script,
   run it in DBeaver or psql, or mark it applied.
+- **Hotfix from prod.** An urgent fix is written on the code prod runs, not
+  test's, tried on prod and undone, then deployed there first. Releases keeps it
+  marked until test has it too, and when a project on test changed the same
+  function DMCR merges the two, so the project cannot wipe the fix out later.
+- **Deployments.** Everything that ran on every environment, newest first:
+  when, who, which release and project, hotfix or not, and the full log.
 - **Import from test.** SQL that already ran on test by hand becomes DMCR
   changes that go to prod through Releases. Test is not touched: the changes
   are only recorded there as applied.

@@ -258,3 +258,30 @@ test('both added the function: the later side\'s revert drops it, so it is point
   assert.match(v, /avg\(r\.duration_ms\)/, 'the earlier side\'s body');
   assert.equal(retargetVerify(c, 'SELECT 1;'), null, 'nothing to rewrite');
 });
+
+test('a hotfix meets a change that was not on its environment, whatever their projects and releases say', () => {
+  const fn = (mid: string, end: string) => `CREATE OR REPLACE FUNCTION price(a int) RETURNS int LANGUAGE plpgsql AS $$\nDECLARE r int;\nBEGIN\n  r := ${mid};\n  r := r + 0;\n  r := r + 0;\n  RETURN ${end};\nEND\n$$;`;
+  const base = { release: '', dropped: false, requires: [] as string[] };
+  const v1 = { ...base, id: '001_x_price', project: 'X', deploySql: fn('a * 2', 'r') };
+  const v2 = { ...base, id: '002_x_price_v2', project: 'X', requires: ['001_x_price'], deploySql: fn('a * 3', 'r') };
+  const fix = { ...base, id: '003_h_fix', project: 'X', deploySql: fn('a * 2', 'greatest(r, 0)'), hotfix: { env: 'prod', over: ['002_x_price_v2'], base: fn('a * 2', 'r') } };
+  const [c, ...rest] = analyzeConflicts([v1, v2, fix], [], '').conflicts;
+  assert.equal(rest.length, 0);
+  assert.equal(c.ours.changeId, '003_h_fix', 'the hotfix is there first');
+  assert.equal(c.status, 'auto', 'merged from what the environment ran: different lines');
+  assert.match(c.merge!.clean!, /a \* 3[\s\S]*greatest\(r, 0\)/);
+  assert.deepEqual(c.hotfix, { env: 'prod' });
+  // in the same release as the change it was written on: no conflict with that one
+  const dated = [v1, v2, fix].map((c, i) => ({ ...c, project: ['CORE', 'X', 'H'][i], release: 'D', releaseDate: '2026-12-20' }));
+  assert.deepEqual(analyzeConflicts(dated, [], '').conflicts.filter(x => x.hotfix || x.ours.changeId === '003_h_fix' || x.theirs.changeId === '003_h_fix').map(x => [x.ours.changeId, x.theirs.changeId]), [['003_h_fix', '002_x_price_v2']]);
+  // v3 built on v2 and not there either: only the newest one is merged
+  const v3 = { ...base, id: '0025_x_price_v3', project: 'X', requires: ['002_x_price_v2'], deploySql: fn('a * 4', 'r') };
+  const two = analyzeConflicts([v1, v2, v3, { ...fix, id: '030_h_fix', hotfix: { ...fix.hotfix, over: ['002_x_price_v2', '0025_x_price_v3'] } }], [], '').conflicts;
+  assert.deepEqual(two.map(x => x.theirs.changeId), ['0025_x_price_v3']);
+});
+
+test('f(int) and f(integer) are the same function', () => {
+  const at = (id: string, project: string, type: string, ret: string) => ({ id, project, release: 'R', releaseDate: '2026-12-01', dropped: false, requires: [], deploySql: `CREATE OR REPLACE FUNCTION f(a ${type}, b varchar) RETURNS int LANGUAGE sql AS $$ SELECT ${ret} $$;` });
+  assert.equal(analyzeConflicts([at('001_a', 'A', 'int', '1'), at('002_b', 'B', 'integer', '2')], [], '').conflicts.length, 1);
+  assert.equal(analyzeConflicts([at('001_a', 'A', 'int', '1'), at('002_b', 'B', 'bigint', '2')], [], '').conflicts.length, 0);
+});

@@ -36,7 +36,7 @@
 .cr-envs > div + div { border-top: 1px solid color-mix(in srgb, var(--dm-c-94a3b8) 18%, transparent); }
 .cr-envs span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 99px; font-size: 11px; font-weight: 700; background: color-mix(in srgb, var(--dm-c-6366f1) 22%, transparent); }
 .cr-envs em { text-align: right; font-style: normal; color: var(--text-secondary, var(--dm-c-94a3b8)); }
-.cr-from { display: grid; grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr); gap: 12px; align-items: end; }
+.cr-from { display: grid; grid-template-columns: minmax(0, 240px) 18px minmax(0, 240px); gap: 12px; align-items: end; }
 .cr-from > svg { margin-bottom: 6px; color: var(--cr-dim); }
-.cr-from label span { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--cr-dim); }
+.cr-from label > span { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--cr-dim); }
 @media (max-width: 760px) { .cr-steps { grid-template-columns: 1fr 1fr; } }

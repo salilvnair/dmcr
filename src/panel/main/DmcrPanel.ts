@@ -22,6 +22,7 @@ import {
   handleConfigMessage,
   handleReleaseMessage,
   handleImportMessage,
+  handleHotfixMessage,
   handleCopyRowsMessage,
 } from "./handlers";
 import type { HandlerContext, PanelState } from "./handlers";
@@ -197,6 +198,7 @@ export class DmcrPanel {
     if (await handleConfigMessage(ctx, msg)) return;
     if (await handleReleaseMessage(ctx, msg)) return;
     if (await handleImportMessage(ctx, msg)) return;
+    if (await handleHotfixMessage(ctx, msg)) return;
     if (await handleCopyRowsMessage(ctx, msg)) return;
   }
 

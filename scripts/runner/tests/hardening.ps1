@@ -409,7 +409,7 @@ $env:PGPASSWORD = 'notforthehelper'; $env:DMCR_PROMOTE_FROM_CONN = 'postgresql:/
 Ok (Run @('deploy', '--dry-run')) 0 'with a helper that finds nothing, deploy --dry-run passes'
 Remove-Item Env:PGPASSWORD, Env:DMCR_PROMOTE_FROM_CONN
 $spyJ = try { Get-Content $spyLog -Raw | ConvertFrom-Json } catch { $null }
-Ok "$(@($spyJ.argv) -join ' ')" "--changes $((Get-Item -LiteralPath (Join-Path $work 'changes')).FullName) --ids $c1,$c2" '  ...it got the changes folder and the pending ids in plan order'
+Ok "$(@($spyJ.argv) -join ' ')" "--changes $((Get-Item -LiteralPath (Join-Path $work 'changes')).FullName) --env dev --ids $c1,$c2" '  ...it got the changes folder and the pending ids in plan order'
 Ok "$($spyJ.electron)" '1' '  ...with ELECTRON_RUN_AS_NODE=1'
 Ok "$env:ELECTRON_RUN_AS_NODE" '' '  ...for that call only'
 Ok "$($spyJ.creds)" '' '  ...and without PGPASSWORD, DMCR_CONN or DMCR_PROMOTE_FROM_CONN'

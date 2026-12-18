@@ -8,5 +8,6 @@ export { handleGitMessage } from './git-handlers';
 export { handleConfigMessage } from './config-handlers';
 export { handleReleaseMessage } from './release-handlers';
 export { handleImportMessage } from './import-handlers';
+export { handleHotfixMessage } from './hotfix-handlers';
 export { handleCopyRowsMessage } from './copy-rows-handlers';
 export type { HandlerContext, PanelState, PendingGeneration, Message } from './types';

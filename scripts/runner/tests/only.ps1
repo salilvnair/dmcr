@@ -91,5 +91,24 @@ Ok ([bool](@((J).blocked) -match '025_needs_test requires 023_test_project, whic
 Ok (Run @('deploy', '--env', 'prod', '--release', '2026-12-31', '--json')) 0 'the test only release on prod'
 Ok (Applied $prod) '022' 'ships nothing'
 
+"== --hotfix: prod before test, only for a change that says so"
+Mk '026_not_a_hotfix' 'PRJ-O'
+Mk '027_hotfix' 'PRJ-O'
+Set-Content -Encoding ASCII (Join-Path $changes '027_hotfix\meta.json') '{"project":"PRJ-O","hotfix":{"env":"prod","reason":"wrong totals","over":["026_not_a_hotfix"]}}'
+Ok (Run @('deploy', '--env', 'prod', '--only', '027_hotfix')) 1 'without --hotfix prod still refuses it'
+Ok (Has '027_hotfix is not applied in test') 'True' 'and says why'
+Ok (Run @('deploy', '--env', 'prod', '--hotfix')) 1 '--hotfix without --only is refused'
+Ok (Run @('deploy', '--env', 'prod', '--only', '026_not_a_hotfix,027_hotfix', '--hotfix')) 1 'a change that is no hotfix stays refused'
+Ok (Has '026_not_a_hotfix is not applied in test') 'True' 'and is the one named'
+Ok (Applied $prod) '022' 'nothing ran'
+Ok (Run @('deploy', '--env', 'prod', '--only', '027_hotfix', '--hotfix', '--dry-run', '--json')) 0 'a dry run'
+Ok (@((J).blocked).Count) 0 'is not blocked'
+Ok (Run @('deploy', '--env', 'prod', '--only', '027_hotfix', '--hotfix')) 0 'the hotfix goes to prod first'
+Ok (Has 'HOTFIX: 027_hotfix goes to prod before test (wrong totals)') 'True' 'and the log says so'
+Ok (Applied $prod) '022,027' 'only that one'
+Ok (Run @('deploy', '--only', '026_not_a_hotfix,027_hotfix')) 0 'then test'
+Ok (Run @('deploy', '--env', 'prod', '--only', '026_not_a_hotfix')) 0 'an older change still follows on prod (out_of_order = block does not count the hotfix)'
+Ok (Applied $prod) '022,026,027' 'all there'
+
 ""; "RESULT: $script:pass passed, $script:fail failed"
 if ($script:fail -gt 0) { exit 1 }

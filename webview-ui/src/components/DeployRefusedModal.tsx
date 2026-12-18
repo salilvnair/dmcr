@@ -1,4 +1,5 @@
-import { ModalView, ButtonView, ShieldAlertIcon } from '@salilvnair/dui';
+import type { ReactNode } from 'react';
+import { ModalView, ButtonView, MergeIcon, ShieldAlertIcon } from '@salilvnair/dui';
 import { ChangeIdLabel, PersonChip } from '../pages/runner/views/ChangeIdLabel';
 import './DeployRefusedModal.css';
 
@@ -20,16 +21,17 @@ export function deployRefusalOf(d: unknown, fallbackEnv?: string): DeployRefusal
  * A deploy refused: pending changes with no project or no requested by, and conflicts between changes it would
  * deploy that no merge change resolves. Each with who wrote it and where to fix it.
  */
-export function DeployRefusedModal({ env, missing, conflicts, onClose }: DeployRefusal & { onClose: () => void }) {
+export function DeployRefusedModal({ env, missing, conflicts, log, onClose, onMerge }: DeployRefusal & { /** what the run printed */ log?: ReactNode; onClose: () => void; /** opens the merge of one conflict */ onMerge?: (c: UnresolvedConflict) => void }) {
   const why = [
     ...(missing.length ? [`${missing.length} pending change${missing.length > 1 ? 's have' : ' has'} no project or no requested by`] : []),
     ...(conflicts.length ? [`${conflicts.length} conflict${conflicts.length > 1 ? 's' : ''} between changes ${conflicts.length > 1 ? 'are' : 'is'} not resolved`] : []),
   ];
   return (
-    <ModalView open size="md" onClose={onClose} headerColor="var(--dm-c-f87171)" headerIcon={<ShieldAlertIcon size={16} />}
+    <ModalView open size="xl" className="drm-modal" bodyStyle={{ overflowX: 'hidden', overflowY: 'auto' }} onClose={onClose} headerColor="var(--dm-c-f87171)" headerIcon={<ShieldAlertIcon size={16} />}
       title={`Deploy${env ? ` to ${env}` : ''} refused`}
       subtitle={`${why.join('; ')}. Nothing was applied.`}
-      footerRight={<ButtonView variant="primary" label="OK" onClick={onClose} />}>
+      footerRight={<><ButtonView variant={onMerge && conflicts.length ? 'ghost' : 'primary'} label={onMerge && conflicts.length ? 'Close' : 'OK'} onClick={onClose} />
+        {onMerge && conflicts.length === 1 && <ButtonView variant="primary" accentColor="var(--dm-c-6366f1)" iconLeft={<MergeIcon size={13} />} label="Merge them" onClick={() => onMerge(conflicts[0])} />}</>}>
       <div className="drm">
         {missing.map(m => (
           <div key={m.change_id} className="drm-row" data-testid="deploy-refused-row">
@@ -41,7 +43,7 @@ export function DeployRefusedModal({ env, missing, conflicts, onClose }: DeployR
         {missing.length > 0 && <div className="drm-how">Set them in <b>Releases › Changes</b> (the pencil on the row), commit, then deploy again.</div>}
         {conflicts.map(c => (
           <div key={`${c.object}|${c.ours.change_id}|${c.theirs.change_id}`} className="drm-conflict" data-testid="deploy-refused-conflict">
-            <div className="drm-conflict-head"><span className="drm-chip">{c.label}</span><code className="drm-object">{c.object}</code></div>
+            <div className="drm-conflict-head"><span className="drm-chip">{c.label}</span><code className="drm-object">{c.object}</code>{onMerge && conflicts.length > 1 && <ButtonView size="md" variant="secondary" iconLeft={<MergeIcon size={12} />} label="Merge" onClick={() => onMerge(c)} />}</div>
             <div className="drm-row">
               <ChangeIdLabel id={c.ours.change_id} />
               {c.ours.created_by && <PersonChip name={c.ours.created_by} />}
@@ -52,6 +54,7 @@ export function DeployRefusedModal({ env, missing, conflicts, onClose }: DeployR
           </div>
         ))}
         {conflicts.length > 0 && <div className="drm-how">Deploying now would let the later change silently replace the earlier one. In <b>Releases › Conflicts</b>, Merge each one (it commits a merge change), then deploy again.</div>}
+        {log}
       </div>
     </ModalView>
   );
